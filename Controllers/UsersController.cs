@@ -23,7 +23,7 @@ public class UsersController : ControllerBase
 
     // Get current user ID from JWT
     private int CurrentUserId =>
-        int.Parse(User.FindFirst("userId")!.Value);
+        int.Parse(User.FindFirst("userId")!.Value);  //يب قيمة userId من معلومات المستخدم المستخرجة من الـ JWT
 
 
     // 1. Admin: Get all users

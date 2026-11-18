@@ -46,7 +46,7 @@ public class AuthController : ControllerBase
         });
     }
 
-    // Get current user
+    // Get current user هون اذا عمل ريفريش للصفحة الفرونت بده يتاكد اذا الشخص لسا مسجل دخول ولا لا 
     [Authorize]
     [HttpGet("me")]
     public async Task<ActionResult<UserDto>> Me()
