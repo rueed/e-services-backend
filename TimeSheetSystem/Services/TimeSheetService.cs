@@ -1,0 +1,702 @@
+using System.Data;
+using Microsoft.EntityFrameworkCore;
+using TimeSheetSystem.Dtos;
+using TimeSheetSystem.Models;
+using TimeSheetSystem.Exceptions;
+
+namespace TimeSheetSystem.Services
+{
+    public class TimeSheetService
+    {
+        private readonly TimeSheetDbContext _db;
+
+        public TimeSheetService(TimeSheetDbContext db)
+        {
+            _db = db;
+        }
+
+        // =====================================================================
+        // Employee side
+        // =====================================================================
+
+
+        //to show the tasks-projects in the side of the screen
+        public async Task<List<MyTaskDto>> GetMyTasks(int EmpID, DateOnly WorkDate)
+        {
+            DateOnly today = DateOnly.FromDateTime(DateTime.Today);
+
+            List<int> addedIds = await _db.TimesheetEntry
+                .Where(e => e.Timesheet!.EmployeeId == EmpID && e.Timesheet.WorkDate == WorkDate)
+                .Select(e => e.TaskId)
+                .ToListAsync();
+
+
+            List<AvailableTask> projects = await _db.TaskAssignments
+                .Where(a => a.EmployeeId == EmpID && a.Task.IsActive
+                    && (a.Task.Project == null || a.Task.Project.IsActive))
+                .Select(a => a.Task)
+                .OrderByDescending(p => p.EndDate)
+                .ToListAsync();
+
+
+            var result = new List<MyTaskDto>();
+
+            foreach (AvailableTask p in projects)
+            {
+                bool isEnded = p.EndDate < today;
+                bool isAdded = addedIds.Contains(p.Id);
+
+                result.Add(new MyTaskDto(p.Id, p.Name, p.Description, p.StartDate, p.EndDate, isEnded, isAdded));
+            }
+
+            return result;
+        }
+
+        public async Task<WeekDto> GetWeek(int EmpID, DateOnly WeekStart)
+        {
+            // the days of this week that the employee already has
+            List<TimeSheet> sheets = await _db.Timesheets
+                .AsNoTracking()
+                .Include(t => t.Entries)
+                    .ThenInclude(e => e.Task)
+                .Where(t => t.EmployeeId == EmpID && t.WeekStartDate == WeekStart)
+                .OrderBy(t => t.WorkDate)
+                .ToListAsync();
+
+            // one row for each task used in this week
+            Dictionary<int, WeekRowDto> rows = new Dictionary<int, WeekRowDto>();
+
+            foreach (TimeSheet sheet in sheets)
+            {
+                foreach (TimeSheetEntry entry in sheet.Entries)
+                {
+                    if (!rows.ContainsKey(entry.TaskId))
+                    {
+                        rows[entry.TaskId] = new WeekRowDto(
+                            entry.TaskId, entry.Task!.Name, new List<WeekCellDto>());
+                    }
+
+                    rows[entry.TaskId].Cells.Add(
+                        new WeekCellDto(entry.Id, sheet.WorkDate, entry.Minutes));
+                }
+            }
+
+            int totalMinutes = sheets.Sum(s => s.Entries.Sum(e => e.Minutes));
+
+            // a week with no saved days yet is a draft
+            string status = sheets.Count == 0 ? "Draft" : sheets.First().Status;
+
+            return new WeekDto(
+                WeekStart, status, totalMinutes,
+                rows.Values.OrderBy(r => r.ProjectName).ToList());
+        }
+        public async Task<TimeSheetEntry> AddEntry(
+            int EmpID, DateOnly WorkDate, int TaskId)
+        {
+            if (WorkDate.DayOfWeek == DayOfWeek.Friday ||
+                WorkDate.DayOfWeek == DayOfWeek.Saturday)
+                throw new InvalidOperationException(
+                    "Work days are Sunday to Thursday.");
+
+            await using var transaction = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+
+            // The employee can only use an assigned task
+            AvailableTask? task = await _db.TaskAssignments
+                .Where(a => a.TaskId == TaskId && a.EmployeeId == EmpID
+                    && a.Task.IsActive && (a.Task.Project == null || a.Task.Project.IsActive))
+                .Select(a => a.Task)
+                .FirstOrDefaultAsync();
+
+            if (task == null)
+                throw new BusinessException("This task is inactive or not assigned to you.");
+
+            // Check whether the task has ended
+            if (task.EndDate < DateOnly.FromDateTime(DateTime.Today))
+                throw new BusinessException("This task has ended.");
+
+            // Calculate the Sunday of that week
+            DateOnly weekStart =
+                WorkDate.AddDays(-(int)WorkDate.DayOfWeek);
+
+            List<TimeSheet> week = await _db.Timesheets
+                .Where(t => t.EmployeeId == EmpID &&
+                            t.WeekStartDate == weekStart)
+                .ToListAsync();
+
+            // Check whether the week can be edited
+            if (week.Any(t => t.Status != "Draft" &&
+                              t.Status != "Rejected"))
+                throw new InvalidOperationException(
+                    "This week was already submitted and can't be edited.");
+
+            // Find or create the day's timesheet
+            TimeSheet? sheet = week.FirstOrDefault(
+                t => t.WorkDate == WorkDate);
+
+            if (sheet == null)
+            {
+                sheet = new TimeSheet
+                {
+                    EmployeeId = EmpID,
+                    WorkDate = WorkDate,
+                    WeekStartDate = weekStart
+                };
+
+                _db.Timesheets.Add(sheet);
+            }
+
+            // Prevent duplicate tasks on the same day
+            bool exists = sheet.Id != 0 &&
+                await _db.TimesheetEntry.AnyAsync(
+                    e => e.TimesheetId == sheet.Id &&
+                         e.TaskId == TaskId);
+
+            if (exists)
+                throw new InvalidOperationException(
+                    "This task is already added to this day.");
+
+            var entry = new TimeSheetEntry
+            {
+                Timesheet = sheet,
+                TaskId = TaskId,
+                Minutes = 0
+            };
+
+            _db.TimesheetEntry.Add(entry);
+
+            await _db.SaveChangesAsync();
+            await transaction.CommitAsync();
+
+            return entry;
+        }
+        public async Task<List<TimeSheet>> SubmitWeek(DateOnly weekStart, int EmpID)
+        {
+            if (weekStart.DayOfWeek != DayOfWeek.Sunday)
+                throw new BusinessException("The timesheet week must start on Sunday.");
+
+            DateOnly thursday = weekStart.AddDays(4);
+            List<TimeSheet> sheets = await _db.Timesheets
+                .Include(t => t.Entries)
+                .Where(t => t.EmployeeId == EmpID && t.WeekStartDate == weekStart
+                    && t.WorkDate >= weekStart && t.WorkDate <= thursday)
+                .ToListAsync();
+
+            if (sheets.Any(t => t.Status != "Draft" && t.Status != "Rejected"))
+                throw new BusinessException("This week was already submitted.");
+
+            var invalidDays = new List<string>();
+            for (int offset = 0; offset < 5; offset++)
+            {
+                DateOnly day = weekStart.AddDays(offset);
+                int minutes = sheets.Where(sheet => sheet.WorkDate == day)
+                    .Sum(sheet => sheet.Entries.Sum(entry => entry.Minutes));
+
+                if (minutes != 480)
+                    invalidDays.Add($"{day.DayOfWeek} {day:yyyy-MM-dd} ({minutes / 60}h {minutes % 60:D2}m)");
+            }
+
+            if (invalidDays.Count > 0)
+                throw new BusinessException(
+                    $"Each working day must have exactly 8 hours. Check {string.Join(", ", invalidDays)}.");
+
+            DateTime submittedAt = DateTime.Now;
+            foreach (TimeSheet sheet in sheets)
+            {
+                sheet.Status = "Submitted";
+                sheet.SubmittedAt = submittedAt;
+                sheet.ApprovedBy = null;
+                sheet.ReviewedAt = null;
+            }
+
+            await _db.SaveChangesAsync();
+            return sheets;
+        }
+
+
+        public async Task DeleteEntry(int EntryID, int EmpID)
+        {
+            // find the task, but only if it belongs to this employee
+            var entry = await _db.TimesheetEntry
+                .Include(e => e.Timesheet)
+                .FirstOrDefaultAsync(e => e.Id == EntryID && e.Timesheet!.EmployeeId == EmpID);
+
+            if (entry == null)
+                throw new InvalidOperationException("Task not found.");
+
+            DateOnly weekStart = entry.Timesheet!.WeekStartDate;
+
+            // the week must not be submitted
+            bool weekSubmitted = await _db.Timesheets
+                .AnyAsync(t => t.EmployeeId == EmpID
+                            && t.WeekStartDate == weekStart
+                            && t.Status != "Draft" && t.Status != "Rejected");
+
+            if (weekSubmitted)
+                throw new InvalidOperationException("This week was already submitted and can't be edited.");
+
+            _db.TimesheetEntry.Remove(entry);
+            await _db.SaveChangesAsync();
+        }
+
+        public async Task<List<WeekHistoryDto>> GetHistory(
+            int employeeId, DateOnly? From = null, DateOnly? ToDate = null)
+        {
+            var query = _db.Timesheets
+                .AsNoTracking()
+                .Include(t => t.Entries)
+                    .ThenInclude(e => e.Task)
+                .Where(t => t.EmployeeId == employeeId);
+
+            if (From.HasValue)
+                query = query.Where(t => t.WorkDate >= From.Value);
+
+            if (ToDate.HasValue)
+                query = query.Where(t => t.WorkDate <= ToDate.Value);
+
+            var sheets = await query
+                .OrderBy(t => t.WorkDate)
+                .ToListAsync();
+
+            var weeks = new List<WeekHistoryDto>();
+
+            // 1. Put the days into groups, one group = one week (newest week first)
+            var weekGroups = sheets
+                .GroupBy(s => s.WeekStartDate)
+                .OrderByDescending(g => g.Key);
+
+            foreach (var weekGroup in weekGroups)
+            {
+                var days = new List<DayHistoryDto>();
+
+                // 2. Build one card for each day of this week
+                foreach (TimeSheet sheet in weekGroup.OrderBy(s => s.WorkDate))
+                {
+                    var tasks = new List<TaskDto>();
+
+                    // 3. Add each task of this day
+                    foreach (TimeSheetEntry entry in sheet.Entries.OrderBy(e => e.Task!.Name))
+                    {
+                        tasks.Add(new TaskDto(entry.Id, entry.TaskId, entry.Task!.Name, entry.Minutes));
+                    }
+
+                    int dayMinutes = tasks.Sum(t => t.Minutes);
+                    days.Add(new DayHistoryDto(sheet.Id, sheet.WorkDate, dayMinutes, tasks));
+                }
+
+                // 4. The week's information
+                int weekMinutes = days.Sum(d => d.TotalMinutes);
+                TimeSheet firstDay = weekGroup.First();                      // all days have the same status
+                DateTime? submittedAt = weekGroup.Max(s => s.SubmittedAt);
+                DateTime? reviewedAt = weekGroup.Max(s => s.ReviewedAt);
+
+                weeks.Add(new WeekHistoryDto(
+                    weekGroup.Key, firstDay.Status, submittedAt, reviewedAt, weekMinutes, days));
+            }
+
+            return weeks;
+        }
+
+        public async Task SaveDay(int EmpID, DateOnly WorkDate, List<EntryTimeDto> Times)
+        {
+            // 1. check the numbers the employee typed
+            foreach (EntryTimeDto t in Times)
+            {
+                if (t.Hours < 0 || t.Hours > 24)
+                    throw new InvalidOperationException("Hours must be between 0 and 24.");
+
+                if (t.Minutes < 0 || t.Minutes > 59)
+                    throw new InvalidOperationException("Minutes must be between 0 and 59.");
+            }
+
+            // 2. find this employee's sheet for that day, with its entries
+            TimeSheet? sheet = await _db.Timesheets
+                .Include(t => t.Entries)
+                .FirstOrDefaultAsync(t => t.EmployeeId == EmpID && t.WorkDate == WorkDate);
+
+            if (sheet == null)
+                throw new InvalidOperationException("There is nothing to save for this day.");
+
+            // 3. the week must not be submitted
+            bool weekSubmitted = await _db.Timesheets
+                .AnyAsync(t => t.EmployeeId == EmpID
+                            && t.WeekStartDate == sheet.WeekStartDate
+                            && t.Status != "Draft" && t.Status != "Rejected");
+
+            if (weekSubmitted)
+                throw new InvalidOperationException("This week was already submitted and can't be edited.");
+
+            // 4. put the new minutes in each entry
+            foreach (EntryTimeDto t in Times)
+            {
+                TimeSheetEntry? entry = sheet.Entries.FirstOrDefault(e => e.Id == t.EntryId);
+
+                if (entry == null)
+                    throw new InvalidOperationException("A task was not found in this day.");
+
+                entry.Minutes = t.Hours * 60 + t.Minutes;
+            }
+
+            // 5. a day can't be longer than 24 hours
+            if (sheet.Entries.Sum(e => e.Minutes) > 24 * 60)
+                throw new InvalidOperationException("A day can't have more than 24 hours.");
+
+            await _db.SaveChangesAsync();
+        }
+
+        // =====================================================================
+        // Manager side
+        // =====================================================================
+        private static void ValidateDates(DateOnly startDate, DateOnly endDate)
+        {
+            if (startDate == default)
+                throw new BusinessException("Select a start date.");
+
+            if (startDate < DateOnly.FromDateTime(DateTime.Today))
+                throw new BusinessException("Start date must be today or later.");
+
+            if (endDate == default)
+                throw new BusinessException("Select an end date.");
+
+            if (endDate <= startDate)
+                throw new BusinessException("End date must be after the start date.");
+        }
+
+        public async Task<AvailableTask> AddTask(
+    string Name,
+    string Description,
+    DateOnly StartDate,
+    DateOnly EndDate,
+    int ProjectId,
+    int ManagerId)
+        {
+            if (string.IsNullOrWhiteSpace(Name))
+                throw new InvalidOperationException("Task name is required.");
+
+            if (Name.Length > 200)
+                throw new InvalidOperationException(
+                    "Task name is too long (max 200 characters).");
+
+            if (Description != null && Description.Length > 500)
+                throw new InvalidOperationException(
+                    "Task description is too long (max 500 characters).");
+
+            ValidateDates(StartDate, EndDate);
+
+            await using var transaction = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+
+            // Check whether the project is assigned to this manager
+
+            bool isAssigned = await _db.ProjectManagerAssignments
+                .AnyAsync(a => a.ProjectId == ProjectId
+                            && a.ManagerId == ManagerId
+                            && a.Project.IsActive);
+
+            if (!isAssigned)
+                throw new BusinessException("This project is not assigned to you or is inactive.");
+
+            var task = new AvailableTask
+            {
+                Name = Name.Trim(),
+                Description = (Description ?? "").Trim(),
+                StartDate = StartDate,
+                EndDate = EndDate,
+                ProjectId = ProjectId
+            };
+
+            _db.AvailableTasks.Add(task);
+
+            await _db.SaveChangesAsync();
+            await transaction.CommitAsync();
+
+            return task;
+        }
+
+        private IQueryable<AvailableTask> ManageableTasks(int managerId) =>
+            _db.AvailableTasks.Where(t => t.IsActive
+                && t.Project != null && t.Project.IsActive
+                && t.Project.ManagerAssignments.Any(a => a.ManagerId == managerId));
+
+        public async Task DeleteTask(int taskId, int managerId)
+        {
+            int updated = await ManageableTasks(managerId).Where(t => t.Id == taskId)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(t => t.IsActive, false));
+
+            if (updated == 0)
+                throw new BusinessException("Task not found or not available to you.");
+        }
+
+        public async Task<List<TaskListItem>> GetTasks(int ManagerId)
+        {
+            DateOnly today = DateOnly.FromDateTime(DateTime.Today);
+
+            return await ManageableTasks(ManagerId)
+                .AsNoTracking()
+                .OrderByDescending(t => t.EndDate)
+                .Select(t => new TaskListItem(
+                    t.Id,
+                    t.Name,
+                    t.Description,
+                    t.StartDate,
+                    t.EndDate,
+                    t.EndDate < today,
+                    t.ProjectId,
+                    t.Project!.Name))
+                .ToListAsync();
+        }
+
+        public async Task<List<int>> GetAssignedEmployeeIds(int taskId, int managerId)
+        {
+            var tasks = ManageableTasks(managerId);
+            return await _db.TaskAssignments
+                .AsNoTracking()
+                .Where(a => a.TaskId == taskId && tasks.Any(t => t.Id == a.TaskId))
+                .Select(a => a.EmployeeId)
+                .Distinct()
+                .ToListAsync();
+        }
+
+        public async Task AssignTask(int TaskId, List<int> EmployeeIds, int ManagerId)
+        {
+            await using var transaction = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+
+            var task = await ManageableTasks(ManagerId).FirstOrDefaultAsync(t => t.Id == TaskId);
+
+            if (task == null)
+                throw new BusinessException("Task not found or not available to you.");
+
+            if (task.EndDate < DateOnly.FromDateTime(DateTime.Today))
+                throw new BusinessException("This task has ended. It can't be assigned.");
+
+            // skip employees who already have this task
+            List<int> already = await _db.TaskAssignments
+                .Where(a => a.TaskId == TaskId && EmployeeIds.Contains(a.EmployeeId))
+                .Select(a => a.EmployeeId)
+                .ToListAsync();
+
+            foreach (int id in EmployeeIds.Distinct().Except(already))
+            {
+                _db.TaskAssignments.Add(new TaskAssignment
+                {
+                    TaskId = TaskId,
+                    EmployeeId = id,
+                    AssignedBy = ManagerId
+                });
+            }
+
+            await _db.SaveChangesAsync();
+            await transaction.CommitAsync();
+        }
+
+        public async Task<List<SubmittedWeekDto>> GetSubmittedWeeks(string Status = "Submitted")
+        {
+            // all the days with this status, with their entries (to add the minutes)
+            List<TimeSheet> sheets = await _db.Timesheets
+                .AsNoTracking()
+                .Include(t => t.Entries)
+                .Where(t => t.Status == Status)
+                .ToListAsync();
+
+            var weeks = new List<SubmittedWeekDto>();
+
+            // one group = the days of one employee in one week
+            var groups = sheets
+                .GroupBy(s => new { s.EmployeeId, s.WeekStartDate })
+                .OrderByDescending(g => g.Max(s => s.SubmittedAt));
+
+            foreach (var group in groups)
+            {
+                int totalMinutes = group.Sum(s => s.Entries.Sum(e => e.Minutes));
+                DateTime? submittedAt = group.Max(s => s.SubmittedAt);   // the latest submitted date
+
+                weeks.Add(new SubmittedWeekDto(
+                    group.Key.EmployeeId, group.Key.WeekStartDate, Status, submittedAt, totalMinutes));
+            }
+
+            return weeks;
+        }
+
+        public Task ApproveWeek(int EmployeeId, DateOnly WeekStart, int ManagerId)
+            => ReviewWeek(EmployeeId, WeekStart, ManagerId, "Approved");
+
+        public Task RejectWeek(int EmployeeId, DateOnly WeekStart, int ManagerId)
+            => ReviewWeek(EmployeeId, WeekStart, ManagerId, "Rejected");   // both call the same method
+
+        private async Task ReviewWeek(int EmployeeId, DateOnly WeekStart, int ManagerId, string NewStatus)
+        {
+            List<TimeSheet> sheets = await _db.Timesheets
+                .Where(t => t.EmployeeId == EmployeeId && t.WeekStartDate == WeekStart)
+                .ToListAsync();
+
+            if (sheets.Count == 0)
+                throw new InvalidOperationException("Timesheet not found.");
+
+            // only a week waiting for review can be approved or rejected
+            if (sheets.Any(t => t.Status != "Submitted"))
+                throw new InvalidOperationException("This week is not waiting for review.");
+
+            foreach (TimeSheet sheet in sheets)
+            {
+                sheet.Status = NewStatus;
+                sheet.ApprovedBy = ManagerId;      // the manager who made the decision
+                sheet.ReviewedAt = DateTime.Now;
+            }
+
+            await _db.SaveChangesAsync();
+        }
+
+        public Task<List<EmployeeDto>> GetEmployees()
+        {
+            var employees = new List<EmployeeDto>
+    {
+        new(101, "Lina Haddad"),
+        new(102, "Sereen Khalil"),
+        new(103, "Maya Saleh"),
+        new(104, "Ruaa Nasser")
+    };
+
+            return Task.FromResult(employees);
+        }
+        public Task<List<ManagerDto>> GetManagers()
+        {
+            var managers = new List<ManagerDto>
+    {
+        new(100, "Ahmad"),
+        new(105, "Mohammad"),
+        new(106, "Ali"),
+        new(107, "Omar")
+    };
+
+            return Task.FromResult(managers);
+        }
+        public async Task<List<int>> GetAssignedManagers(int ProjectId)
+        {
+            return await _db.ProjectManagerAssignments
+                .AsNoTracking()
+                .Where(a => a.ProjectId == ProjectId && a.Project.IsActive)
+                .Select(a => a.ManagerId)
+                .ToListAsync();
+        }
+        public async Task<List<ProjectListItem>> GetMyProjects(int ManagerId)
+        {
+            return await _db.ProjectManagerAssignments
+                .AsNoTracking()
+                .Where(a => a.ManagerId == ManagerId && a.Project.IsActive)
+                .Select(a => new ProjectListItem(
+                    a.Project.Id,
+                    a.Project.Name,
+                    a.Project.Description,
+                    a.Project.TotalHours,
+                    a.Project.IsActive))
+                .ToListAsync();
+        }
+        public async Task<Project> AddProject(
+    string Name, string Description, decimal TotalHours, DateOnly StartDate, DateOnly EndDate, int ProjectManagerId)
+        {
+            if (string.IsNullOrWhiteSpace(Name))
+                throw new InvalidOperationException("Project name is required.");
+
+            if (Name.Length > 200)
+                throw new InvalidOperationException("Project name is too long.");
+
+            if (Description != null && Description.Length > 500)
+                throw new InvalidOperationException("Description is too long.");
+
+            if (TotalHours <= 0)
+                throw new InvalidOperationException("Total hours must be greater than zero.");
+
+            ValidateDates(StartDate, EndDate);
+
+            var project = new Project
+            {
+                Name = Name.Trim(),
+                Description = (Description ?? "").Trim(),
+                TotalHours = TotalHours,
+                StartDate = StartDate,
+                EndDate = EndDate,
+                CreatedBy = ProjectManagerId
+            };
+
+            _db.Projects.Add(project);
+
+            await _db.SaveChangesAsync();
+
+            return project;
+        }
+        public async Task DeleteProject(int projectId, int projectManagerId)
+        {
+            var project = _db.Projects.Where(p => p.Id == projectId);
+            var ownerId = await project.Select(p => (int?)p.CreatedBy).SingleOrDefaultAsync();
+            if (ownerId is null)
+                throw new KeyNotFoundException();
+
+            if (ownerId != projectManagerId)
+                throw new UnauthorizedAccessException();
+
+            await using var transaction = await _db.Database.BeginTransactionAsync();
+            await project.Where(p => p.CreatedBy == projectManagerId && p.IsActive)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(p => p.IsActive, false));
+            await _db.AvailableTasks.Where(t => t.ProjectId == projectId && t.IsActive)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(t => t.IsActive, false));
+            await transaction.CommitAsync();
+        }
+
+        public async Task<List<ProjectListItem>> GetProjects()
+        {
+            return await _db.Projects
+                .AsNoTracking()
+                .Where(p => p.IsActive)
+                .OrderByDescending(p => p.CreatedAt)
+                .Select(p => new ProjectListItem(
+                    p.Id,
+                    p.Name,
+                    p.Description,
+                    p.TotalHours,
+                    p.IsActive))
+                .ToListAsync();
+        }
+
+        public async Task AssignProject(
+    int ProjectId, List<int> ManagerIds, int ProjectManagerId)
+        {
+            await using var transaction = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+
+            bool projectIsActive = await _db.Projects
+                .AnyAsync(p => p.Id == ProjectId && p.IsActive);
+
+            if (!projectIsActive)
+                throw new BusinessException("Project not found or inactive.");
+
+            if (ManagerIds == null || ManagerIds.Count == 0)
+                throw new InvalidOperationException("Select at least one manager.");
+
+            var managers = await GetManagers();
+
+            if (ManagerIds.Any(id => !managers.Any(m => m.Id == id)))
+                throw new InvalidOperationException("Invalid manager selected.");
+
+            // Find managers already assigned to this project
+
+            List<int> already = await _db.ProjectManagerAssignments
+                .Where(a => a.ProjectId == ProjectId
+                         && ManagerIds.Contains(a.ManagerId))
+                .Select(a => a.ManagerId)
+                .ToListAsync();
+
+            // Assign only new managers
+
+            foreach (int id in ManagerIds.Distinct().Except(already))
+            {
+                _db.ProjectManagerAssignments.Add(
+                    new ProjectManagerAssignment
+                    {
+                        ProjectId = ProjectId,
+                        ManagerId = id,
+                        AssignedBy = ProjectManagerId
+                    });
+            }
+
+            await _db.SaveChangesAsync();
+            await transaction.CommitAsync();
+        }
+    }
+}
