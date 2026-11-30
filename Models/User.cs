@@ -2,17 +2,32 @@
 
 public class User
 {
+    // Primary Key
     public int Id { get; set; }
-    public string FullName { get; set; } = string.Empty;
-    public string Email { get; set; } = string.Empty;
-    public string PasswordHash { get; set; } = string.Empty;
-    public Role Role { get; set; }
 
+    // Employee Information
+    public string EmployeeCode { get; set; } = string.Empty;
+    public string FullName { get; set; } = string.Empty;
+    public string DisplayName { get; set; } = string.Empty;
+    public string Email { get; set; } = string.Empty;
+    public string Position { get; set; } = string.Empty;
+
+    // Authentication
+    public string PasswordHash { get; set; } = string.Empty;
+
+    
+    
+
+    // Department
     public int DepartmentId { get; set; }
     public Department? Department { get; set; }
 
-    public int? ManagerId { get; set; }
-    public User? Manager { get; set; }
+    // Manager Information
+    public string? ManagerCode { get; set; }
+    public string? ManagerName { get; set; }
+    public string? ManagerEmail { get; set; }
 
+
+    // Account Status
     public bool IsActive { get; set; } = true;
 }

@@ -15,7 +15,7 @@ public class TokenService
         _config = config;
     }
 
-    public string CreateToken(User user)
+    public string CreateToken(User user, string role)
     {
         var key = new SymmetricSecurityKey(
             Encoding.UTF8.GetBytes(_config["Jwt:Key"]!));
@@ -25,13 +25,19 @@ public class TokenService
             Subject = new ClaimsIdentity(new[]
             {
                 new Claim("userId", user.Id.ToString()),
-                new Claim("role", user.Role.ToString()),
+                new Claim("role", role),
                 new Claim("departmentId", user.DepartmentId.ToString())
             }),
+
             Expires = DateTime.UtcNow.AddHours(8),
+
             Issuer = _config["Jwt:Issuer"],
+
             Audience = _config["Jwt:Audience"],
-            SigningCredentials = new SigningCredentials(key, SecurityAlgorithms.HmacSha256)
+
+            SigningCredentials = new SigningCredentials(
+                key,
+                SecurityAlgorithms.HmacSha256)
         };
 
         return new JsonWebTokenHandler().CreateToken(descriptor);

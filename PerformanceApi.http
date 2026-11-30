@@ -1,9 +1,8 @@
-
-@host = https://localhost:7027 
-@adminToken = eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJQZXJmb3JtYW5jZUFwaUNsaWVudCIsImlzcyI6IlBlcmZvcm1hbmNlQXBpIiwiZXhwIjoxNzk0OTQ5NzQ2LCJ1c2VySWQiOiIxIiwicm9sZSI6IkFkbWluIiwiZGVwYXJ0bWVudElkIjoiMiIsImlhdCI6MTc5NDkyMDk0NiwibmJmIjoxNzk0OTIwOTQ2fQ.VBlUSaxNd_UjbnAhT5c6CqZW-HOJSdJzGe23BKS-LtE
-@employeeToken=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJQZXJmb3JtYW5jZUFwaUNsaWVudCIsImlzcyI6IlBlcmZvcm1hbmNlQXBpIiwiZXhwIjoxNzk0OTUwMzcyLCJ1c2VySWQiOiIxNSIsInJvbGUiOiJFbXBsb3llZSIsImRlcGFydG1lbnRJZCI6IjEiLCJpYXQiOjE3OTQ5MjE1NzIsIm5iZiI6MTc5NDkyMTU3Mn0.eGu5GANpzHA67DUOIPprsXRTChAqnp7qDT-ao4OxQZQ
-### Admin Login
-POST {{host}}/api/auth/login
+@baseUrl = https://localhost:7027
+@adminToken = eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJQZXJmb3JtYW5jZUFwaUNsaWVudCIsImlzcyI6IlBlcmZvcm1hbmNlQXBpIiwiZXhwIjoxNzk1Mzg3Mzk4LCJ1c2VySWQiOiIxIiwicm9sZSI6IkFkbWluIiwiZGVwYXJ0bWVudElkIjoiMiIsImlhdCI6MTc5NTM1ODU5OCwibmJmIjoxNzk1MzU4NTk4fQ._Hu5IuJnotxPW4dpHZc-Zer7d4iHjfw8VOMZKtT_KoE
+@employeeToken = eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJQZXJmb3JtYW5jZUFwaUNsaWVudCIsImlzcyI6IlBlcmZvcm1hbmNlQXBpIiwiZXhwIjoxNzk1Mzg3NTM5LCJ1c2VySWQiOiIxMDE4Iiwicm9sZSI6IkVtcGxveWVlIiwiZGVwYXJ0bWVudElkIjoiMSIsImlhdCI6MTc5NTM1ODczOSwibmJmIjoxNzk1MzU4NzM5fQ.dVVnprdrY5_MkrErkqYwwf1mx6jjdgJ-vVUsjfpHXPo
+### Login
+POST {{baseUrl}}/api/auth/login
 Content-Type: application/json
 
 {
@@ -11,41 +10,83 @@ Content-Type: application/json
   "password": "Test@123"
 }
 
+### Get all users
+GET {{baseUrl}}/api/users
+Authorization: Bearer {{adminToken}}
 
-
-### Create Employee
-POST {{host}}/api/users
+### Create employee
+POST {{baseUrl}}/api/users
 Authorization: Bearer {{adminToken}}
 Content-Type: application/json
 
 {
-  "fullName": "Mohammad Ali",
-  "email": "mohammad.ali@test.com",
-  "password": "Test@123",
-  "role": "Employee",
+  "employeeCode": "EMP100",
+  "fullName": "Mahmoud Ali",
+  "displayName": "Mahmoud",
+  "email": "mahmoud@example.com",
+  "password": "YOUR_NEW_PASSWORD",
+  "position": "Software Developer",
   "departmentId": 1,
-  "managerId": null
+  "managerCode": "EMP15"
 }
-
-### Employee Login
-POST {{host}}/api/auth/login
+###
+POST {{baseUrl}}/api/auth/login
 Content-Type: application/json
 
 {
-  "email": "mohammad.ali@test.com",
-  "password": "Test@123"
+  "email": "mahmoud@example.com",
+  "password": "YOUR_NEW_PASSWORD"
 }
 
-### Employee tries to access Admin Users Management
-GET {{host}}/api/users
+
+###
+
+POST {{baseUrl}}/api/users
+Authorization: Bearer {{employeeToken}}
+Content-Type: application/json
+
+{
+  "employeeCode": "EMP100",
+  "fullName": "Mahmoud Ali",
+  "displayName": "Mahmoud",
+  "email": "mahmoud@example.com",
+  "password": "YOUR_NEW_PASSWORD",
+  "position": "Software Developer",
+  "departmentId": 1,
+  "managerCode": "EMP15"
+}
+
+
+
+  ### Get Employee Service Permissions
+GET {{baseUrl}}/api/admin/service-permissions/EMP15
+Authorization: Bearer {{adminToken}}
+
+
+
+
+  ### Update Employee Service Permission
+PUT {{baseUrl}}/api/admin/service-permissions/EMP15
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "service": "Timesheet",
+  "isAllowed": false
+}
+
+
+
+  ### Get Employee Service Permissions
+GET {{baseUrl}}/api/admin/service-permissions/EMP15
+Authorization: Bearer {{adminToken}}
+
+
+  ### Get My Services
+GET {{baseUrl}}/api/services
 Authorization: Bearer {{employeeToken}}
 
 
-### Mohammad Login
-POST {{host}}/api/auth/login
-Content-Type: application/json
-
-{
-  "email": "mohammad.ali@test.com",
-  "password": "Test@123"
-}
+### Check Current Employee
+GET {{baseUrl}}/api/auth/me
+Authorization: Bearer {{employeeToken}}

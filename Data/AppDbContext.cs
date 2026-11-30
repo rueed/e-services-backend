@@ -3,18 +3,17 @@ using PerformanceApi.Models;
 
 namespace PerformanceApi.Data;
 
-// The single DbContext of the project. Each teammate adds her own DbSet lines,
-// for example:
-//   public DbSet<Objective> Objectives => Set<Objective>();
 public class AppDbContext : DbContext
 {
     public AppDbContext(DbContextOptions<AppDbContext> options) : base(options)
     {
     }
 
-    // Jana: Users and Departments
     public DbSet<User> Users => Set<User>();
     public DbSet<Department> Departments => Set<Department>();
+    public DbSet<RoleEntity> Roles => Set<RoleEntity>();
+    public DbSet<UsersRole> UsersRoles => Set<UsersRole>();
+    public DbSet<ServicesPermission> ServicesPermissions => Set<ServicesPermission>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -28,21 +27,81 @@ public class AppDbContext : DbContext
 
         modelBuilder.Entity<User>(entity =>
         {
+            entity.Property(u => u.EmployeeCode).IsRequired().HasMaxLength(50);
+            entity.HasAlternateKey(u => u.EmployeeCode);
+
             entity.Property(u => u.FullName).IsRequired().HasMaxLength(150);
+            entity.Property(u => u.DisplayName).IsRequired().HasMaxLength(150);
             entity.Property(u => u.Email).IsRequired().HasMaxLength(200);
+            entity.Property(u => u.Position).IsRequired().HasMaxLength(150);
+
             entity.HasIndex(u => u.Email).IsUnique();
 
-            // Store the Role as text ("HR") not a number
-            entity.Property(u => u.Role).HasConversion<string>().HasMaxLength(20);
+            entity.Property(u => u.PasswordHash).IsRequired();
+
+            entity.Property(u => u.ManagerCode).HasMaxLength(50);
+            entity.Property(u => u.ManagerName).HasMaxLength(150);
+            entity.Property(u => u.ManagerEmail).HasMaxLength(200);
 
             entity.HasOne(u => u.Department)
                   .WithMany()
                   .HasForeignKey(u => u.DepartmentId)
                   .OnDelete(DeleteBehavior.Restrict);
 
-            entity.HasOne(u => u.Manager)
+            entity.HasOne<User>()
                   .WithMany()
-                  .HasForeignKey(u => u.ManagerId)
+                  .HasForeignKey(u => u.ManagerCode)
+                  .HasPrincipalKey(u => u.EmployeeCode)
+                  .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<RoleEntity>(entity =>
+        {
+            entity.ToTable("Role");
+
+            entity.HasKey(r => r.RoleId);
+            entity.Property(r => r.RoleName).IsRequired().HasMaxLength(50);
+            entity.HasIndex(r => r.RoleName).IsUnique();
+
+            entity.HasData(new RoleEntity
+            {
+                RoleId = 1,
+                RoleName = "Admin"
+            });
+        });
+
+        modelBuilder.Entity<UsersRole>(entity =>
+        {
+            entity.ToTable("UsersRole");
+
+            entity.HasKey(ur => new { ur.EmployeeCode, ur.RoleId });
+
+            entity.HasOne(ur => ur.User)
+                  .WithMany()
+                  .HasForeignKey(ur => ur.EmployeeCode)
+                  .HasPrincipalKey(u => u.EmployeeCode)
+                  .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(ur => ur.Role)
+                  .WithMany()
+                  .HasForeignKey(ur => ur.RoleId)
+                  .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<ServicesPermission>(entity =>
+        {
+            entity.ToTable("ServicesPermission");
+
+            entity.HasKey(sp => sp.Id);
+            entity.Property(sp => sp.Service).IsRequired().HasMaxLength(100);
+            entity.Property(sp => sp.EmployeeCode).IsRequired().HasMaxLength(50);
+
+            entity.HasIndex(sp => new { sp.EmployeeCode, sp.Service }).IsUnique();
+
+            entity.HasOne(sp => sp.User)
+                  .WithMany()
+                  .HasForeignKey(sp => sp.EmployeeCode)
+                  .HasPrincipalKey(u => u.EmployeeCode)
                   .OnDelete(DeleteBehavior.Restrict);
         });
     }

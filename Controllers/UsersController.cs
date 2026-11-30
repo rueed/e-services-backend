@@ -21,12 +21,10 @@ public class UsersController : ControllerBase
         _db = db;
     }
 
-    // Get current user ID from JWT
     private int CurrentUserId =>
-        int.Parse(User.FindFirst("userId")!.Value);  //يب قيمة userId من معلومات المستخدم المستخرجة من الـ JWT
+        int.Parse(User.FindFirst("userId")!.Value);
 
-
-    // 1. Admin: Get all users
+    // Get all users - Admin only
     [HttpGet]
     [Authorize(Roles = "Admin")]
     public async Task<IActionResult> GetAll()
@@ -45,20 +43,27 @@ public class UsersController : ControllerBase
         return Ok(result);
     }
 
-
-    // 2. Get employees assigned to current user
+    // Get employees assigned to the current user
     [HttpGet("my-team")]
-    [Authorize(Roles = "Employee")]
     public async Task<IActionResult> MyTeam()
     {
+        var currentUser = await _db.Users.FindAsync(CurrentUserId);
+
+        if (currentUser == null || !currentUser.IsActive)
+        {
+            return Unauthorized();
+        }
+
         var team = await _db.Users
             .Where(u =>
-                u.ManagerId == CurrentUserId &&
+                u.ManagerCode == currentUser.EmployeeCode &&
                 u.IsActive)
             .ToListAsync();
 
         if (team.Count == 0)
+        {
             return Forbid();
+        }
 
         var result = new List<UserDto>();
 
@@ -70,72 +75,107 @@ public class UsersController : ControllerBase
         return Ok(result);
     }
 
-
-    // 3. Get user by ID
+    // Get user by ID
     [HttpGet("{id:int}")]
     public async Task<IActionResult> GetById(int id)
     {
         var user = await _db.Users.FindAsync(id);
 
         if (user == null)
+        {
             return NotFound();
+        }
+
+        var currentUser = await _db.Users.FindAsync(CurrentUserId);
+
+        if (currentUser == null || !currentUser.IsActive)
+        {
+            return Unauthorized();
+        }
 
         bool allowed =
             User.IsInRole("Admin") ||
-            user.Id == CurrentUserId ||
-            (User.IsInRole("Employee") &&
-             user.ManagerId == CurrentUserId &&
-             user.IsActive);
+            user.Id == currentUser.Id ||
+            (user.ManagerCode == currentUser.EmployeeCode && user.IsActive);
 
         if (!allowed)
+        {
             return Forbid();
+        }
 
         return Ok(await ToDtoAsync(user));
     }
 
-
-    // 4. Admin: Create Employee
+    // Create employee - Admin only
     [HttpPost]
     [Authorize(Roles = "Admin")]
     public async Task<IActionResult> Create(CreateUserDto dto)
     {
-        // Only Employee accounts can be created through API
-        if (dto.Role != Role.Employee)
-            return BadRequest("Only Employee accounts can be created");
-
+        var employeeCode = dto.EmployeeCode.Trim();
         var email = dto.Email.Trim();
 
-        if (await _db.Users.AnyAsync(u => u.Email == email))
-            return BadRequest("Email already exists");
-
-        if (!await _db.Departments.AnyAsync(d =>
-            d.Id == dto.DepartmentId))
-            return BadRequest("Department not found");
-
-        if (dto.ManagerId != null)
+        if (string.IsNullOrWhiteSpace(employeeCode))
         {
-            var manager = await _db.Users.FindAsync(dto.ManagerId);
+            return BadRequest("Employee code is required");
+        }
 
-            if (manager == null ||
-                !manager.IsActive ||
-                manager.Role != Role.Employee)
+        if (await _db.Users.AnyAsync(u => u.EmployeeCode == employeeCode))
+        {
+            return BadRequest("Employee code already exists");
+        }
+
+        if (await _db.Users.AnyAsync(u => u.Email == email))
+        {
+            return BadRequest("Email already exists");
+        }
+
+        if (!await _db.Departments.AnyAsync(d => d.Id == dto.DepartmentId))
+        {
+            return BadRequest("Department not found");
+        }
+
+        User? manager = null;
+
+        if (!string.IsNullOrWhiteSpace(dto.ManagerCode))
+        {
+            var managerCode = dto.ManagerCode.Trim();
+
+            if (managerCode == employeeCode)
+            {
+                return BadRequest("A user cannot manage himself");
+            }
+
+            manager = await _db.Users.FirstOrDefaultAsync(u =>
+                u.EmployeeCode == managerCode);
+
+            if (manager == null || !manager.IsActive)
             {
                 return BadRequest("Invalid manager");
+            }
+
+            if (await IsAdminAsync(manager.EmployeeCode))
+            {
+                return BadRequest("Admin cannot be assigned as manager");
             }
         }
 
         var user = new User
         {
+            EmployeeCode = employeeCode,
             FullName = dto.FullName.Trim(),
+            DisplayName = dto.DisplayName.Trim(),
             Email = email,
-            Role = Role.Employee,
+            Position = dto.Position.Trim(),
             DepartmentId = dto.DepartmentId,
-            ManagerId = dto.ManagerId,
+
+            ManagerCode = manager?.EmployeeCode,
+            ManagerName = manager?.FullName,
+            ManagerEmail = manager?.Email,
+
             IsActive = true
         };
 
-        user.PasswordHash =
-            _hasher.HashPassword(user, dto.Password);
+        user.PasswordHash = _hasher.HashPassword(user, dto.Password);
 
         _db.Users.Add(user);
         await _db.SaveChangesAsync();
@@ -146,115 +186,123 @@ public class UsersController : ControllerBase
             await ToDtoAsync(user));
     }
 
-
-    // 5. Admin: Update Employee
+    // Update employee - Admin only
     [HttpPut("{id:int}")]
     [Authorize(Roles = "Admin")]
-    public async Task<IActionResult> Update(
-        int id,
-        UpdateUserDto dto)
+    public async Task<IActionResult> Update(int id, UpdateUserDto dto)
     {
         var user = await _db.Users.FindAsync(id);
 
         if (user == null)
+        {
             return NotFound();
+        }
 
-        // Admin accounts are managed in Database only
-        if (user.Role == Role.Admin)
-            return BadRequest(
-                "Admin accounts cannot be modified here");
-
-        // Prevent changing Employee into Admin
-        if (dto.Role != Role.Employee)
-            return BadRequest(
-                "Cannot change a user role to Admin");
+        if (await IsAdminAsync(user.EmployeeCode))
+        {
+            return BadRequest("Admin accounts cannot be modified here");
+        }
 
         var email = dto.Email.Trim();
 
-        if (await _db.Users.AnyAsync(u =>
-            u.Email == email && u.Id != id))
+        if (await _db.Users.AnyAsync(u => u.Email == email && u.Id != id))
         {
             return BadRequest("Email already exists");
         }
 
-        if (!await _db.Departments.AnyAsync(d =>
-            d.Id == dto.DepartmentId))
+        if (!await _db.Departments.AnyAsync(d => d.Id == dto.DepartmentId))
         {
             return BadRequest("Department not found");
         }
 
-        if (dto.ManagerId == id)
-            return BadRequest(
-                "A user cannot manage himself");
+        User? manager = null;
 
-        if (dto.ManagerId != null)
+        if (!string.IsNullOrWhiteSpace(dto.ManagerCode))
         {
-            var manager = await _db.Users.FindAsync(dto.ManagerId);
+            var managerCode = dto.ManagerCode.Trim();
 
-            if (manager == null ||
-                !manager.IsActive ||
-                manager.Role != Role.Employee)
+            if (managerCode == user.EmployeeCode)
+            {
+                return BadRequest("A user cannot manage himself");
+            }
+
+            manager = await _db.Users.FirstOrDefaultAsync(u =>
+                u.EmployeeCode == managerCode);
+
+            if (manager == null || !manager.IsActive)
             {
                 return BadRequest("Invalid manager");
             }
 
-            // Prevent circular manager relationships
-            int? nextManagerId = manager.ManagerId;
-
-            var visited = new HashSet<int>
+            if (await IsAdminAsync(manager.EmployeeCode))
             {
-                manager.Id
-            };
+                return BadRequest("Admin cannot be assigned as manager");
+            }
 
-            while (nextManagerId != null)
+            var visited = new HashSet<string>();
+            string? nextManagerCode = manager.EmployeeCode;
+
+            while (nextManagerCode != null)
             {
-                if (nextManagerId == id)
+                if (nextManagerCode == user.EmployeeCode)
                 {
-                    return BadRequest(
-                        "Circular manager relationship");
+                    return BadRequest("Circular manager relationship");
                 }
 
-                if (!visited.Add(nextManagerId.Value))
+                if (!visited.Add(nextManagerCode))
                 {
-                    return BadRequest(
-                        "Circular manager relationship");
+                    return BadRequest("Circular manager relationship");
                 }
 
-                var nextManager = await _db.Users
-                    .FindAsync(nextManagerId.Value);
+                var nextManager = await _db.Users.FirstOrDefaultAsync(u =>
+                    u.EmployeeCode == nextManagerCode);
 
-                nextManagerId = nextManager?.ManagerId;
+                nextManagerCode = nextManager?.ManagerCode;
             }
         }
 
         user.FullName = dto.FullName.Trim();
+        user.DisplayName = dto.DisplayName.Trim();
         user.Email = email;
-        user.Role = Role.Employee;
+        user.Position = dto.Position.Trim();
         user.DepartmentId = dto.DepartmentId;
-        user.ManagerId = dto.ManagerId;
+
+        user.ManagerCode = manager?.EmployeeCode;
+        user.ManagerName = manager?.FullName;
+        user.ManagerEmail = manager?.Email;
+
         user.IsActive = dto.IsActive;
+
+        var directReports = await _db.Users
+            .Where(u => u.ManagerCode == user.EmployeeCode)
+            .ToListAsync();
+
+        foreach (var employee in directReports)
+        {
+            employee.ManagerName = user.FullName;
+            employee.ManagerEmail = user.Email;
+        }
 
         await _db.SaveChangesAsync();
 
         return Ok(await ToDtoAsync(user));
     }
 
-
-    // 6. Admin: Deactivate Employee
+    // Deactivate employee - Admin only
     [HttpDelete("{id:int}")]
     [Authorize(Roles = "Admin")]
-    public async Task<IActionResult> Deactivate(int id)
+    public async Task<IActionResult> Deactivate(int id)         // soft delete
     {
         var user = await _db.Users.FindAsync(id);
 
         if (user == null)
-            return NotFound();
-
-        // Admin accounts cannot be deactivated through API
-        if (user.Role == Role.Admin)
         {
-            return BadRequest(
-                "Admin accounts cannot be deactivated here");
+            return NotFound();
+        }
+
+        if (await IsAdminAsync(user.EmployeeCode))
+        {
+            return BadRequest("Admin accounts cannot be deactivated here");
         }
 
         user.IsActive = false;
@@ -264,27 +312,43 @@ public class UsersController : ControllerBase
         return NoContent();
     }
 
+    // Check Admin role from UsersRole table
+    private async Task<bool> IsAdminAsync(string employeeCode)
+    {
+        return await _db.UsersRoles.AnyAsync(ur =>
+            ur.EmployeeCode == employeeCode &&
+            ur.Role!.RoleName == "Admin");
+    }
 
-    // Convert User to UserDto and calculate IsManager
+    // Convert User to UserDto
     private async Task<UserDto> ToDtoAsync(User user)
     {
-        bool isManager =
-            user.IsActive &&
-            user.Role == Role.Employee &&
+        bool isAdmin = await IsAdminAsync(user.EmployeeCode);
+
+        bool isManager = user.IsActive && !isAdmin &&
             await _db.Users.AnyAsync(u =>
-                u.ManagerId == user.Id &&
+                u.ManagerCode == user.EmployeeCode &&
                 u.IsActive);
 
         return new UserDto
         {
             Id = user.Id,
+            EmployeeCode = user.EmployeeCode,
             FullName = user.FullName,
+            DisplayName = user.DisplayName,
             Email = user.Email,
-            Role = user.Role,
+            Position = user.Position,
+
             DepartmentId = user.DepartmentId,
-            ManagerId = user.ManagerId,
+
+            ManagerCode = user.ManagerCode,
+            ManagerName = user.ManagerName,
+            ManagerEmail = user.ManagerEmail,
+
             IsActive = user.IsActive,
-            IsManager = isManager
+            IsManager = isManager,
+
+            Role = isAdmin ? "Admin" : "Employee"
         };
     }
 }

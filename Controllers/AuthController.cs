@@ -23,7 +23,6 @@ public class AuthController : ControllerBase
         _tokens = tokens;
     }
 
-    // Login
     [HttpPost("login")]
     public async Task<ActionResult<LoginResponseDto>> Login(LoginRequestDto request)
     {
@@ -31,22 +30,35 @@ public class AuthController : ControllerBase
             .FirstOrDefaultAsync(u => u.Email == request.Email.Trim());
 
         if (user == null || !user.IsActive)
+        {
             return Unauthorized("Invalid email or password");
+        }
 
         var result = _hasher.VerifyHashedPassword(
-            user, user.PasswordHash, request.Password);
+            user,
+            user.PasswordHash,
+            request.Password
+        );
 
         if (result == PasswordVerificationResult.Failed)
+        {
             return Unauthorized("Invalid email or password");
+        }
+
+        bool isAdmin = await _db.UsersRoles.AnyAsync(ur =>
+            ur.EmployeeCode == user.EmployeeCode &&
+            ur.Role.RoleName == "Admin"
+        );
+
+        string role = isAdmin ? "Admin" : "Employee";
 
         return Ok(new LoginResponseDto
         {
-            Token = _tokens.CreateToken(user),
+            Token = _tokens.CreateToken(user, role),
             User = await ToDtoAsync(user)
         });
     }
 
-    // Get current user هون اذا عمل ريفريش للصفحة الفرونت بده يتاكد اذا الشخص لسا مسجل دخول ولا لا 
     [Authorize]
     [HttpGet("me")]
     public async Task<ActionResult<UserDto>> Me()
@@ -54,33 +66,51 @@ public class AuthController : ControllerBase
         var id = User.FindFirst("userId")?.Value;
 
         if (!int.TryParse(id, out int userId))
+        {
             return Unauthorized();
+        }
 
         var user = await _db.Users.FindAsync(userId);
 
         if (user == null || !user.IsActive)
+        {
             return Unauthorized();
+        }
 
         return Ok(await ToDtoAsync(user));
     }
 
-    // Convert User to UserDto
     private async Task<UserDto> ToDtoAsync(User user)
     {
-        bool isManager = user.Role == Role.Employee &&
-            await _db.Users.AnyAsync(u =>
-                u.ManagerId == user.Id && u.IsActive);
+        bool isAdmin = await _db.UsersRoles.AnyAsync(ur =>
+            ur.EmployeeCode == user.EmployeeCode &&
+            ur.Role.RoleName == "Admin"
+        );
+
+        bool isManager = await _db.Users.AnyAsync(u =>
+            u.ManagerCode == user.EmployeeCode &&
+            u.IsActive
+        );
 
         return new UserDto
         {
             Id = user.Id,
+            EmployeeCode = user.EmployeeCode,
             FullName = user.FullName,
+            DisplayName = user.DisplayName,
             Email = user.Email,
-            Role = user.Role,
+            Position = user.Position,
+
             DepartmentId = user.DepartmentId,
-            ManagerId = user.ManagerId,
+
+            ManagerCode = user.ManagerCode,
+            ManagerName = user.ManagerName,
+            ManagerEmail = user.ManagerEmail,
+
             IsActive = user.IsActive,
-            IsManager = isManager
+            IsManager = isManager,
+
+            Role = isAdmin ? "Admin" : "Employee"
         };
     }
 }
