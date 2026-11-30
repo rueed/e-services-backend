@@ -23,7 +23,6 @@ public class AuthController : ControllerBase
         _tokens = tokens;
     }
 
-    // Login
     [HttpPost("login")]
     public async Task<ActionResult<LoginResponseDto>> Login(LoginRequestDto request)
     {
@@ -46,7 +45,6 @@ public class AuthController : ControllerBase
         });
     }
 
-    // Get current user
     [Authorize]
     [HttpGet("me")]
     public async Task<ActionResult<UserDto>> Me()
@@ -64,12 +62,10 @@ public class AuthController : ControllerBase
         return Ok(await ToDtoAsync(user));
     }
 
-    // Convert User to UserDto
     private async Task<UserDto> ToDtoAsync(User user)
     {
-        bool isManager = user.Role == Role.Employee &&
-            await _db.Users.AnyAsync(u =>
-                u.ManagerId == user.Id && u.IsActive);
+        bool isManager = await _db.Users.AnyAsync(u =>
+            u.ManagerId == user.Id && u.IsActive);
 
         return new UserDto
         {

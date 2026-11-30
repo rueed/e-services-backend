@@ -11,7 +11,7 @@ namespace PerformanceApi.Controllers;
 [Authorize]
 public class ObjectivesController : ControllerBase
 {
-    private readonly AppDbContext _context;//Dependency injection of the AppDbContext class, which is used to interact with the database. The _context variable is used to access the database and perform CRUD operations on the Objectives table.
+    private readonly AppDbContext _context;
 
     public ObjectivesController(AppDbContext context)
     {
@@ -21,7 +21,6 @@ public class ObjectivesController : ControllerBase
     [HttpPost]
     public async Task<IActionResult> Create(CreateObjectiveDto dto)
     {
-        
         var userId = GetUserIdFromContext();
         var objective = new Objective
         {
@@ -35,10 +34,8 @@ public class ObjectivesController : ControllerBase
         };
         _context.Objectives.Add(objective);
         await _context.SaveChangesAsync();
-        
 
         return Ok(objective);
-       
     }
 
     [HttpGet("mine")]
@@ -48,13 +45,12 @@ public class ObjectivesController : ControllerBase
         var objectives = await _context.Objectives.Where(o => o.UserId == userId).ToListAsync();
         return Ok(objectives);
     }
-    // POST api/objectives/5/submit
+
     [HttpPost("{id}/submit")]
     public async Task<IActionResult> Submit(int id)
     {
         var userId = GetUserIdFromContext();
 
-        // بدور بس بين objectives المستخدم نفسه (مش أي واحد)
         var objective = await _context.Objectives
             .FirstOrDefaultAsync(o => o.Id == id && o.UserId == userId);
 
@@ -73,7 +69,6 @@ public class ObjectivesController : ControllerBase
         return Ok(objective);
     }
 
-    // PATCH api/objectives/5/progress
     [HttpPatch("{id}/progress")]
     public async Task<IActionResult> UpdateProgress(int id, UpdateProgressDto dto)
     {
@@ -101,6 +96,7 @@ public class ObjectivesController : ControllerBase
         await _context.SaveChangesAsync();
         return Ok(objective);
     }
+
     // GET api/objectives/pending  (a manager sees what his team submitted)
     [HttpGet("pending")]
     [Authorize(Policy = "Manager")]
@@ -116,7 +112,6 @@ public class ObjectivesController : ControllerBase
         return Ok(pending);
     }
 
-    // POST api/objectives/5/approve
     [HttpPost("{id}/approve")]
     [Authorize(Policy = "Manager")]
     public async Task<IActionResult> Approve(int id)
@@ -139,7 +134,6 @@ public class ObjectivesController : ControllerBase
         return Ok(objective);
     }
 
-    // POST api/objectives/5/reject   body: { "reason": "..." }
     [HttpPost("{id}/reject")]
     [Authorize(Policy = "Manager")]
     public async Task<IActionResult> Reject(int id, RejectObjectiveDto dto)
@@ -164,6 +158,7 @@ public class ObjectivesController : ControllerBase
         await _context.SaveChangesAsync();
         return Ok(objective);
     }
+
     [HttpGet("team")]
     [Authorize(Policy = "Manager")]
     public async Task<IActionResult> GetTeam()
@@ -178,7 +173,6 @@ public class ObjectivesController : ControllerBase
         return Ok(list);
     }
 
-
     // Finds an objective only if its owner reports to this manager
     private async Task<Objective?> FindObjectiveOfMyTeam(int id, int managerId)
     {
@@ -186,12 +180,14 @@ public class ObjectivesController : ControllerBase
             o.Id == id &&
             _context.Users.Any(u => u.Id == o.UserId && u.ManagerId == managerId));
     }
-    private int GetUserIdFromContext() {
 
+    // Users are now linked to their manager by ManagerCode (text), not an int ManagerId,
+    // so every "who is my manager" check needs this small lookup first.
+
+
+    private int GetUserIdFromContext()
+    {
         var value = User.FindFirst("userId")?.Value;
         return int.TryParse(value, out var id) ? id : 0;
-    
     }
 }
-
-

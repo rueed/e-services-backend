@@ -19,12 +19,13 @@ public class EvaluationsController : ControllerBase
         _context = context;
     }
 
-    // The id always comes from the token, never from the client.
     private int GetUserIdFromContext()
     {
         var value = User.FindFirst("userId")?.Value;
         return int.TryParse(value, out var id) ? id : 0;
     }
+
+
 
     // GET api/evaluations/team-members  (a manager sees who he can evaluate)
     [HttpGet("team-members")]
@@ -76,7 +77,6 @@ public class EvaluationsController : ControllerBase
         return Ok(evaluation);
     }
 
-    // GET api/evaluations/mine  (an employee sees his own evaluations)
     [HttpGet("mine")]
     public async Task<IActionResult> GetMine()
     {
@@ -90,7 +90,6 @@ public class EvaluationsController : ControllerBase
         return Ok(list);
     }
 
-    // GET api/evaluations/team  (a manager sees the evaluations he wrote)
     [HttpGet("team")]
     [Authorize(Policy = "Manager")]
     public async Task<IActionResult> GetTeam()
