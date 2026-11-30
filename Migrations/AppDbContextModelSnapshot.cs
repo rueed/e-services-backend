@@ -95,6 +95,12 @@ namespace PerformanceApi.Migrations
                     b.Property<DateTime>("EndDate")
                         .HasColumnType("datetime2");
 
+                    b.Property<string>("ManagerComment")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<DateTime?>("ManagerCommentedAt")
+                        .HasColumnType("datetime2");
+
                     b.Property<int>("Progress")
                         .HasColumnType("int");
 
@@ -103,6 +109,12 @@ namespace PerformanceApi.Migrations
 
                     b.Property<int?>("ReviewedByUserId")
                         .HasColumnType("int");
+
+                    b.Property<DateTime?>("SelfEvaluatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("SelfEvaluation")
+                        .HasColumnType("nvarchar(max)");
 
                     b.Property<DateTime>("StartDate")
                         .HasColumnType("datetime2");
