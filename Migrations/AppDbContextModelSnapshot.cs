@@ -43,7 +43,39 @@ namespace PerformanceApi.Migrations
                     b.ToTable("Departments");
                 });
 
+<<<<<<< HEAD
             modelBuilder.Entity("PerformanceApi.Models.Evaluation", b =>
+=======
+            modelBuilder.Entity("PerformanceApi.Models.RoleEntity", b =>
+                {
+                    b.Property<int>("RoleId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("RoleId"));
+
+                    b.Property<string>("RoleName")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.HasKey("RoleId");
+
+                    b.HasIndex("RoleName")
+                        .IsUnique();
+
+                    b.ToTable("Role", (string)null);
+
+                    b.HasData(
+                        new
+                        {
+                            RoleId = 1,
+                            RoleName = "Admin"
+                        });
+                });
+
+            modelBuilder.Entity("PerformanceApi.Models.ServicesPermission", b =>
+>>>>>>> jana-authlog
                 {
                     b.Property<int>("Id")
                         .ValueGeneratedOnAdd()
@@ -51,6 +83,7 @@ namespace PerformanceApi.Migrations
 
                     SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
 
+<<<<<<< HEAD
                     b.Property<string>("Comment")
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
@@ -123,6 +156,27 @@ namespace PerformanceApi.Migrations
                     b.HasKey("Id");
 
                     b.ToTable("Objectives");
+=======
+                    b.Property<string>("EmployeeCode")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<bool>("IsAllowed")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("Service")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("EmployeeCode", "Service")
+                        .IsUnique();
+
+                    b.ToTable("ServicesPermission", (string)null);
+>>>>>>> jana-authlog
                 });
 
             modelBuilder.Entity("PerformanceApi.Models.User", b =>
@@ -136,10 +190,20 @@ namespace PerformanceApi.Migrations
                     b.Property<int>("DepartmentId")
                         .HasColumnType("int");
 
+                    b.Property<string>("DisplayName")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("nvarchar(150)");
+
                     b.Property<string>("Email")
                         .IsRequired()
                         .HasMaxLength(200)
                         .HasColumnType("nvarchar(200)");
+
+                    b.Property<string>("EmployeeCode")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
 
                     b.Property<string>("FullName")
                         .IsRequired()
@@ -149,17 +213,26 @@ namespace PerformanceApi.Migrations
                     b.Property<bool>("IsActive")
                         .HasColumnType("bit");
 
-                    b.Property<int?>("ManagerId")
-                        .HasColumnType("int");
+                    b.Property<string>("ManagerCode")
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<string>("ManagerEmail")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<string>("ManagerName")
+                        .HasMaxLength(150)
+                        .HasColumnType("nvarchar(150)");
 
                     b.Property<string>("PasswordHash")
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
 
-                    b.Property<string>("Role")
+                    b.Property<string>("Position")
                         .IsRequired()
-                        .HasMaxLength(20)
-                        .HasColumnType("nvarchar(20)");
+                        .HasMaxLength(150)
+                        .HasColumnType("nvarchar(150)");
 
                     b.HasKey("Id");
 
@@ -168,9 +241,36 @@ namespace PerformanceApi.Migrations
                     b.HasIndex("Email")
                         .IsUnique();
 
-                    b.HasIndex("ManagerId");
+                    b.HasIndex("ManagerCode");
 
                     b.ToTable("Users");
+                });
+
+            modelBuilder.Entity("PerformanceApi.Models.UsersRole", b =>
+                {
+                    b.Property<string>("EmployeeCode")
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<int>("RoleId")
+                        .HasColumnType("int");
+
+                    b.HasKey("EmployeeCode", "RoleId");
+
+                    b.HasIndex("RoleId");
+
+                    b.ToTable("UsersRole", (string)null);
+                });
+
+            modelBuilder.Entity("PerformanceApi.Models.ServicesPermission", b =>
+                {
+                    b.HasOne("PerformanceApi.Models.User", "User")
+                        .WithMany()
+                        .HasForeignKey("EmployeeCode")
+                        .HasPrincipalKey("EmployeeCode")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("User");
                 });
 
             modelBuilder.Entity("PerformanceApi.Models.User", b =>
@@ -181,14 +281,33 @@ namespace PerformanceApi.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
-                    b.HasOne("PerformanceApi.Models.User", "Manager")
+                    b.HasOne("PerformanceApi.Models.User", null)
                         .WithMany()
-                        .HasForeignKey("ManagerId")
+                        .HasForeignKey("ManagerCode")
+                        .HasPrincipalKey("EmployeeCode")
                         .OnDelete(DeleteBehavior.Restrict);
 
                     b.Navigation("Department");
+                });
 
-                    b.Navigation("Manager");
+            modelBuilder.Entity("PerformanceApi.Models.UsersRole", b =>
+                {
+                    b.HasOne("PerformanceApi.Models.User", "User")
+                        .WithMany()
+                        .HasForeignKey("EmployeeCode")
+                        .HasPrincipalKey("EmployeeCode")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PerformanceApi.Models.RoleEntity", "Role")
+                        .WithMany()
+                        .HasForeignKey("RoleId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Role");
+
+                    b.Navigation("User");
                 });
 #pragma warning restore 612, 618
         }

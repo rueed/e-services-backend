@@ -18,7 +18,7 @@ builder.Services.AddControllers()
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("Frontend", policy =>
-        policy.WithOrigins("http://localhost:5173")
+        policy.WithOrigins("http://localhost:5173")  // هون بنسمحل للفرونت الموجود ع localhast:5173 انه يوصل للباك اند
               .AllowAnyHeader()
               .AllowAnyMethod());
 });
@@ -44,7 +44,7 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             ValidIssuer = builder.Configuration["Jwt:Issuer"],
             ValidAudience = builder.Configuration["Jwt:Audience"],
             IssuerSigningKey = new SymmetricSecurityKey(
-                Encoding.UTF8.GetBytes(builder.Configuration["Jwt:Key"]!)),
+                Encoding.UTF8.GetBytes(builder.Configuration["Jwt:Key"]!)),  // بحول من string ل byte array
             RoleClaimType = "role",
             NameClaimType = "userId"
         };
@@ -59,18 +59,20 @@ builder.Services.AddAuthorization(options =>
 });
 builder.Services.AddOpenApi();
 
-var app = builder.Build();
+var app = builder.Build();   // هون بنبني الابلكيشن من البيلدر
 
 if (app.Environment.IsDevelopment())
 {
     app.MapOpenApi();
 }
 
-app.UseHttpsRedirection();
+app.UseHttpsRedirection(); //Middleware
 app.UseCors("Frontend");
 // must come before UseAuthorization
 app.UseAuthentication();
 app.UseAuthorization();
 app.MapControllers();
+
+
 
 app.Run();

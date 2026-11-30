@@ -1,9 +1,8 @@
-  @host = https://localhost:7027
-  @omarToken = eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJQZXJmb3JtYW5jZUFwaUNsaWVudCIsImlzcyI6IlBlcmZvcm1hbmNlQXBpIiwiZXhwIjoxNzk0ODc4MDE5LCJ1c2VySWQiOiIyIiwicm9sZSI6IkVtcGxveWVlIiwiZGVwYXJ0bWVudElkIjoiMSIsImlhdCI6MTc5NDg0OTIxOSwibmJmIjoxNzk0ODQ5MjE5fQ.k8ZoOZVMhZkJRdrS2naXN_sbQMkB4FikBLH_bn1xcvM
-  @yazanToken = eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJQZXJmb3JtYW5jZUFwaUNsaWVudCIsImlzcyI6IlBlcmZvcm1hbmNlQXBpIiwiZXhwIjoxNzk0ODc4MzQwLCJ1c2VySWQiOiIzIiwicm9sZSI6IkVtcGxveWVlIiwiZGVwYXJ0bWVudElkIjoiMSIsImlhdCI6MTc5NDg0OTU0MCwibmJmIjoxNzk0ODQ5NTQwfQ.OJwIVpqezu6yYR7i3oCC740FtcPI8sl0J81IsQIBnWg
-    @hrToken = eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJQZXJmb3JtYW5jZUFwaUNsaWVudCIsImlzcyI6IlBlcmZvcm1hbmNlQXBpIiwiZXhwIjoxNzk0ODc4NjU2LCJ1c2VySWQiOiIxIiwicm9sZSI6IkhSIiwiZGVwYXJ0bWVudElkIjoiMiIsImlhdCI6MTc5NDg0OTg1NiwibmJmIjoxNzk0ODQ5ODU2fQ.CbcQ6KSQ14lgIKMMxojJmEGed4wYV71nqYx8CejKBDo 
-     
-     POST {{host}}/api/auth/login
+@baseUrl = https://localhost:7027
+@adminToken = eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJQZXJmb3JtYW5jZUFwaUNsaWVudCIsImlzcyI6IlBlcmZvcm1hbmNlQXBpIiwiZXhwIjoxNzk1Mzg3Mzk4LCJ1c2VySWQiOiIxIiwicm9sZSI6IkFkbWluIiwiZGVwYXJ0bWVudElkIjoiMiIsImlhdCI6MTc5NTM1ODU5OCwibmJmIjoxNzk1MzU4NTk4fQ._Hu5IuJnotxPW4dpHZc-Zer7d4iHjfw8VOMZKtT_KoE
+@employeeToken = eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJQZXJmb3JtYW5jZUFwaUNsaWVudCIsImlzcyI6IlBlcmZvcm1hbmNlQXBpIiwiZXhwIjoxNzk1Mzg3NTM5LCJ1c2VySWQiOiIxMDE4Iiwicm9sZSI6IkVtcGxveWVlIiwiZGVwYXJ0bWVudElkIjoiMSIsImlhdCI6MTc5NTM1ODczOSwibmJmIjoxNzk1MzU4NzM5fQ.dVVnprdrY5_MkrErkqYwwf1mx6jjdgJ-vVUsjfpHXPo
+### Login
+POST {{baseUrl}}/api/auth/login
 Content-Type: application/json
 
 {
@@ -11,114 +10,83 @@ Content-Type: application/json
   "password": "Test@123"
 }
 
+### Get all users
+GET {{baseUrl}}/api/users
+Authorization: Bearer {{adminToken}}
 
-### Login as Omar
-POST {{host}}/api/auth/login
+### Create employee
+POST {{baseUrl}}/api/users
+Authorization: Bearer {{adminToken}}
 Content-Type: application/json
 
 {
-  "email": "omar.hassan@test.com",
-  "password": "Test@123"
-}
-
-
-### Login as Omar
-POST {{host}}/api/auth/login
-Content-Type: application/json
-
-{
-  "email": "omar.hassan@test.com",
-  "password": "Test@123"
-}
-
-### Get Omar's Team
-GET {{host}}/api/users/my-team
-Authorization: Bearer {{omarToken}}
-
-### Login as Yazan
-POST {{host}}/api/auth/login
-Content-Type: application/json
-
-{
-  "email": "yazan.ali@test.com",
-  "password": "Test@123"
-}
-
-
-### Employee without a team
-GET {{host}}/api/users/my-team
-Authorization: Bearer {{yazanToken}}
- 
-
-
-### Login as Sarah HR
-POST {{host}}/api/auth/login
-Content-Type: application/json
-
-{
-  "email": "sarah.ahmad@test.com",
-  "password": "Test@123"
-}
-
-  ### Create new employee as HR
-POST {{host}}/api/users
-Authorization: Bearer {{hrToken}}
-Content-Type: application/json
-
-{
-  "fullName": "Khaled Mansour",
-  "email": "khaled.mansour@test.com",
-  "password": "Test@123",
-  "role": "Employee",
+  "employeeCode": "EMP100",
+  "fullName": "Mahmoud Ali",
+  "displayName": "Mahmoud",
+  "email": "mahmoud@example.com",
+  "password": "YOUR_NEW_PASSWORD",
+  "position": "Software Developer",
   "departmentId": 1,
-  "managerId": 2
+  "managerCode": "EMP15"
 }
-
-### Get all users as HR
-GET {{host}}/api/users
-Authorization: Bearer {{hrToken}}
-
-
-
-### Update Khaled as HR
-PUT {{host}}/api/users/14
-Authorization: Bearer {{hrToken}}
+###
+POST {{baseUrl}}/api/auth/login
 Content-Type: application/json
 
 {
-  "fullName": "Khaled Ahmad Mansour",
-  "email": "khaled.mansour@test.com",
-  "role": "Employee",
+  "email": "mahmoud@example.com",
+  "password": "YOUR_NEW_PASSWORD"
+}
+
+
+###
+
+POST {{baseUrl}}/api/users
+Authorization: Bearer {{employeeToken}}
+Content-Type: application/json
+
+{
+  "employeeCode": "EMP100",
+  "fullName": "Mahmoud Ali",
+  "displayName": "Mahmoud",
+  "email": "mahmoud@example.com",
+  "password": "YOUR_NEW_PASSWORD",
+  "position": "Software Developer",
   "departmentId": 1,
-  "managerId": 2,
-  "isActive": true
+  "managerCode": "EMP15"
 }
 
-  ### Deactivate Khaled
-DELETE {{host}}/api/users/14
-Authorization: Bearer {{hrToken}}
 
 
-  ### Login with deactivated account
-POST {{host}}/api/auth/login
+  ### Get Employee Service Permissions
+GET {{baseUrl}}/api/admin/service-permissions/EMP15
+Authorization: Bearer {{adminToken}}
+
+
+
+
+  ### Update Employee Service Permission
+PUT {{baseUrl}}/api/admin/service-permissions/EMP15
+Authorization: Bearer {{adminToken}}
 Content-Type: application/json
 
 {
-  "email": "khaled.mansour@test.com",
-  "password": "Test@123"
+  "service": "Timesheet",
+  "isAllowed": false
 }
 
 
-### Get all departments
-GET {{host}}/api/departments
-Authorization: Bearer {{hrToken}}
+
+  ### Get Employee Service Permissions
+GET {{baseUrl}}/api/admin/service-permissions/EMP15
+Authorization: Bearer {{adminToken}}
 
 
-  ### Create Department
-POST {{host}}/api/departments
-Authorization: Bearer {{hrToken}}
-Content-Type: application/json
+  ### Get My Services
+GET {{baseUrl}}/api/services
+Authorization: Bearer {{employeeToken}}
 
-{
-  "name": "Finance"
-}
+
+### Check Current Employee
+GET {{baseUrl}}/api/auth/me
+Authorization: Bearer {{employeeToken}}
