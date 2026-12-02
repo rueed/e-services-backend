@@ -6,6 +6,8 @@ using PerformanceApi.Data;
 using PerformanceApi.Services;
 using System.Text;
 using System.Text.Json.Serialization;
+using TimeSheetSystem.Services;
+using TimeSheetSystem.Middleware;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -18,7 +20,9 @@ builder.Services.AddControllers()
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("Frontend", policy =>
-        policy.WithOrigins("http://localhost:5173")  // هون بنسمحل للفرونت الموجود ع localhast:5173 انه يوصل للباك اند
+       policy.WithOrigins(
+    "http://localhost:5173",
+    "http://localhost:5174") // هون بنسمحل للفرونت الموجود ع localhast:5173 انه يوصل للباك اند
               .AllowAnyHeader()
               .AllowAnyMethod());
 });
@@ -28,6 +32,9 @@ builder.Services.AddCors(options =>
 builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseSqlServer(builder.Configuration.GetConnectionString("DefaultConnection")));
 builder.Services.AddScoped<TokenService>();
+// Timesheet services
+builder.Services.AddScoped<TimeSheetService>();
+builder.Services.AddScoped<IEmployeeDirectory, EmployeeDirectory>();
 
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
     .AddJwtBearer(options =>
@@ -72,14 +79,16 @@ if (app.Environment.IsDevelopment())
 {
     app.MapOpenApi();
 }
-//request pipeline; middleware sequence
-app.UseHttpsRedirection(); //Middleware
+// Request pipeline
+app.UseMiddleware<ExceptionMiddleware>();
+
+app.UseHttpsRedirection();
+
 app.UseCors("Frontend");
-// must come before UseAuthorization
+
 app.UseAuthentication();
 app.UseAuthorization();
+
 app.MapControllers();
-
-
 
 app.Run();

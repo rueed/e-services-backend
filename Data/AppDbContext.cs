@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using PerformanceApi.Models;
+using TimeSheetSystem.Models;
 
 namespace PerformanceApi.Data;
 
@@ -21,10 +22,76 @@ public class AppDbContext : DbContext
     public DbSet<RoleEntity> Roles => Set<RoleEntity>();
     public DbSet<UsersRole> UsersRoles => Set<UsersRole>();
     public DbSet<ServicesPermission> ServicesPermissions => Set<ServicesPermission>();
+    // Sereen: Timesheet and Project Management
+public DbSet<TimeSheet> Timesheets { get; set; }
+public DbSet<TimeSheetEntry> TimesheetEntry { get; set; }
+public DbSet<AvailableTask> AvailableTasks { get; set; }
+public DbSet<TaskAssignment> TaskAssignments { get; set; }
+public DbSet<Project> Projects { get; set; }
+public DbSet<ProjectManagerAssignment> ProjectManagerAssignments { get; set; }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
+
+        // Sereen: Timesheet relationships
+
+        modelBuilder.Entity<TimeSheet>()
+            .HasOne<User>()
+            .WithMany()
+            .HasForeignKey(t => t.EmployeeId)
+            .OnDelete(DeleteBehavior.Restrict);
+
+        modelBuilder.Entity<TimeSheet>()
+            .HasOne<User>()
+            .WithMany()
+            .HasForeignKey(t => t.ApprovedBy)
+            .OnDelete(DeleteBehavior.Restrict);
+
+        // Task assignment relationships
+
+        modelBuilder.Entity<TaskAssignment>()
+            .HasOne<User>()
+            .WithMany()
+            .HasForeignKey(t => t.EmployeeId)
+            .OnDelete(DeleteBehavior.Restrict);
+
+        modelBuilder.Entity<TaskAssignment>()
+            .HasOne<User>()
+            .WithMany()
+            .HasForeignKey(t => t.AssignedBy)
+            .OnDelete(DeleteBehavior.Restrict);
+
+        // Project relationships
+
+        modelBuilder.Entity<Project>()
+            .HasOne<User>()
+            .WithMany()
+            .HasForeignKey(p => p.CreatedBy)
+            .OnDelete(DeleteBehavior.Restrict);
+
+        // Project manager assignment relationships
+
+        modelBuilder.Entity<ProjectManagerAssignment>()
+            .HasOne<User>()
+            .WithMany()
+            .HasForeignKey(p => p.ManagerId)
+            .OnDelete(DeleteBehavior.Restrict);
+
+        modelBuilder.Entity<ProjectManagerAssignment>()
+            .HasOne<User>()
+            .WithMany()
+            .HasForeignKey(p => p.AssignedBy)
+            .OnDelete(DeleteBehavior.Restrict);
+
+        // Task creator relationship
+
+        modelBuilder.Entity<AvailableTask>()
+            .HasOne<User>()
+            .WithMany()
+            .HasForeignKey(t => t.CreatedByManagerId)
+            .OnDelete(DeleteBehavior.Restrict);
+
         // Ruaa: Score has up to 5 digits, 2 after the decimal point (e.g. 100.00)
         modelBuilder.Entity<Evaluation>()
             .Property(e => e.Score)
