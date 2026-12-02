@@ -70,22 +70,40 @@ namespace PerformanceApi.Migrations
                 });
 
             migrationBuilder.CreateTable(
+                name: "Role",
+                columns: table => new
+                {
+                    RoleId = table.Column<int>(type: "int", nullable: false)
+                        .Annotation("SqlServer:Identity", "1, 1"),
+                    RoleName = table.Column<string>(type: "nvarchar(50)", maxLength: 50, nullable: false)
+                },
+                constraints: table =>
+                {
+                    table.PrimaryKey("PK_Role", x => x.RoleId);
+                });
+
+            migrationBuilder.CreateTable(
                 name: "Users",
                 columns: table => new
                 {
                     Id = table.Column<int>(type: "int", nullable: false)
                         .Annotation("SqlServer:Identity", "1, 1"),
+                    EmployeeCode = table.Column<string>(type: "nvarchar(50)", maxLength: 50, nullable: false),
                     FullName = table.Column<string>(type: "nvarchar(150)", maxLength: 150, nullable: false),
+                    DisplayName = table.Column<string>(type: "nvarchar(150)", maxLength: 150, nullable: false),
                     Email = table.Column<string>(type: "nvarchar(200)", maxLength: 200, nullable: false),
+                    Position = table.Column<string>(type: "nvarchar(150)", maxLength: 150, nullable: false),
                     PasswordHash = table.Column<string>(type: "nvarchar(max)", nullable: false),
-                    Role = table.Column<string>(type: "nvarchar(20)", maxLength: 20, nullable: false),
                     DepartmentId = table.Column<int>(type: "int", nullable: false),
-                    ManagerId = table.Column<int>(type: "int", nullable: true),
+                    ManagerCode = table.Column<string>(type: "nvarchar(50)", maxLength: 50, nullable: true),
+                    ManagerName = table.Column<string>(type: "nvarchar(150)", maxLength: 150, nullable: true),
+                    ManagerEmail = table.Column<string>(type: "nvarchar(200)", maxLength: 200, nullable: true),
                     IsActive = table.Column<bool>(type: "bit", nullable: false)
                 },
                 constraints: table =>
                 {
                     table.PrimaryKey("PK_Users", x => x.Id);
+                    table.UniqueConstraint("AK_Users_EmployeeCode", x => x.EmployeeCode);
                     table.ForeignKey(
                         name: "FK_Users_Departments_DepartmentId",
                         column: x => x.DepartmentId,
@@ -93,17 +111,79 @@ namespace PerformanceApi.Migrations
                         principalColumn: "Id",
                         onDelete: ReferentialAction.Restrict);
                     table.ForeignKey(
-                        name: "FK_Users_Users_ManagerId",
-                        column: x => x.ManagerId,
+                        name: "FK_Users_Users_ManagerCode",
+                        column: x => x.ManagerCode,
                         principalTable: "Users",
-                        principalColumn: "Id",
+                        principalColumn: "EmployeeCode",
                         onDelete: ReferentialAction.Restrict);
                 });
+
+            migrationBuilder.CreateTable(
+                name: "ServicesPermission",
+                columns: table => new
+                {
+                    Id = table.Column<int>(type: "int", nullable: false)
+                        .Annotation("SqlServer:Identity", "1, 1"),
+                    EmployeeCode = table.Column<string>(type: "nvarchar(50)", maxLength: 50, nullable: false),
+                    Service = table.Column<string>(type: "nvarchar(100)", maxLength: 100, nullable: false),
+                    IsAllowed = table.Column<bool>(type: "bit", nullable: false)
+                },
+                constraints: table =>
+                {
+                    table.PrimaryKey("PK_ServicesPermission", x => x.Id);
+                    table.ForeignKey(
+                        name: "FK_ServicesPermission_Users_EmployeeCode",
+                        column: x => x.EmployeeCode,
+                        principalTable: "Users",
+                        principalColumn: "EmployeeCode",
+                        onDelete: ReferentialAction.Restrict);
+                });
+
+            migrationBuilder.CreateTable(
+                name: "UsersRole",
+                columns: table => new
+                {
+                    EmployeeCode = table.Column<string>(type: "nvarchar(50)", nullable: false),
+                    RoleId = table.Column<int>(type: "int", nullable: false)
+                },
+                constraints: table =>
+                {
+                    table.PrimaryKey("PK_UsersRole", x => new { x.EmployeeCode, x.RoleId });
+                    table.ForeignKey(
+                        name: "FK_UsersRole_Role_RoleId",
+                        column: x => x.RoleId,
+                        principalTable: "Role",
+                        principalColumn: "RoleId",
+                        onDelete: ReferentialAction.Restrict);
+                    table.ForeignKey(
+                        name: "FK_UsersRole_Users_EmployeeCode",
+                        column: x => x.EmployeeCode,
+                        principalTable: "Users",
+                        principalColumn: "EmployeeCode",
+                        onDelete: ReferentialAction.Restrict);
+                });
+
+            migrationBuilder.InsertData(
+                table: "Role",
+                columns: new[] { "RoleId", "RoleName" },
+                values: new object[] { 1, "Admin" });
 
             migrationBuilder.CreateIndex(
                 name: "IX_Departments_Name",
                 table: "Departments",
                 column: "Name",
+                unique: true);
+
+            migrationBuilder.CreateIndex(
+                name: "IX_Role_RoleName",
+                table: "Role",
+                column: "RoleName",
+                unique: true);
+
+            migrationBuilder.CreateIndex(
+                name: "IX_ServicesPermission_EmployeeCode_Service",
+                table: "ServicesPermission",
+                columns: new[] { "EmployeeCode", "Service" },
                 unique: true);
 
             migrationBuilder.CreateIndex(
@@ -118,9 +198,14 @@ namespace PerformanceApi.Migrations
                 unique: true);
 
             migrationBuilder.CreateIndex(
-                name: "IX_Users_ManagerId",
+                name: "IX_Users_ManagerCode",
                 table: "Users",
-                column: "ManagerId");
+                column: "ManagerCode");
+
+            migrationBuilder.CreateIndex(
+                name: "IX_UsersRole_RoleId",
+                table: "UsersRole",
+                column: "RoleId");
         }
 
         /// <inheritdoc />
@@ -131,6 +216,15 @@ namespace PerformanceApi.Migrations
 
             migrationBuilder.DropTable(
                 name: "Objectives");
+
+            migrationBuilder.DropTable(
+                name: "ServicesPermission");
+
+            migrationBuilder.DropTable(
+                name: "UsersRole");
+
+            migrationBuilder.DropTable(
+                name: "Role");
 
             migrationBuilder.DropTable(
                 name: "Users");

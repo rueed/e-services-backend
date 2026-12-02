@@ -25,29 +25,35 @@ public class EvaluationsController : ControllerBase
         return int.TryParse(value, out var id) ? id : 0;
     }
 
+    private async Task<string?> GetEmployeeCodeAsync(int userId)
+    {
+        return await _context.Users
+            .Where(u => u.Id == userId)
+            .Select(u => u.EmployeeCode)
+            .FirstOrDefaultAsync();
+    }
 
-
-    // GET api/evaluations/team-members  (a manager sees who he can evaluate)
     [HttpGet("team-members")]
     [Authorize(Policy = "Manager")]
     public async Task<IActionResult> GetTeamMembers()
     {
         var managerId = GetUserIdFromContext();
+        var managerCode = await GetEmployeeCodeAsync(managerId);
 
         var members = await _context.Users
-            .Where(u => u.ManagerId == managerId && u.IsActive)
+            .Where(u => u.ManagerCode == managerCode && u.IsActive)
             .Select(u => new { u.Id, u.FullName })
             .ToListAsync();
 
         return Ok(members);
     }
 
-    // POST api/evaluations  (a manager evaluates one of his team members)
     [HttpPost]
     [Authorize(Policy = "Manager")]
     public async Task<IActionResult> Create(CreateEvaluationDto dto)
     {
         var managerId = GetUserIdFromContext();
+        var managerCode = await GetEmployeeCodeAsync(managerId);
 
         if (string.IsNullOrWhiteSpace(dto.Period))
             return BadRequest(new { title = "Period is required" });
@@ -56,7 +62,7 @@ public class EvaluationsController : ControllerBase
             return BadRequest(new { title = "Score must be between 0 and 100" });
 
         var isMyTeamMember = await _context.Users
-            .AnyAsync(u => u.Id == dto.UserId && u.ManagerId == managerId);
+            .AnyAsync(u => u.Id == dto.UserId && u.ManagerCode == managerCode);
 
         if (!isMyTeamMember)
             return BadRequest(new { title = "This employee is not in your team" });
@@ -103,7 +109,7 @@ public class EvaluationsController : ControllerBase
 
         return Ok(list);
     }
-    // PUT api/evaluations/objectives/{id}/self  (the employee writes about his own work)
+
     [HttpPut("objectives/{id:int}/self")]
     public async Task<IActionResult> SaveSelfEvaluation(int id, SelfEvaluationDto dto)
     {
@@ -115,7 +121,6 @@ public class EvaluationsController : ControllerBase
         if (dto.Text.Length > 2000)
             return BadRequest(new { title = "Evaluation is too long (max 2000 characters)" });
 
-        // only MY objective
         var objective = await _context.Objectives
             .FirstOrDefaultAsync(o => o.Id == id && o.UserId == userId);
 
@@ -132,12 +137,12 @@ public class EvaluationsController : ControllerBase
         return Ok(objective);
     }
 
-    // PUT api/evaluations/objectives/{id}/comment  (the manager comments on the employee's evaluation)
     [HttpPut("objectives/{id:int}/comment")]
     [Authorize(Policy = "Manager")]
     public async Task<IActionResult> SaveManagerComment(int id, ManagerCommentDto dto)
     {
         var managerId = GetUserIdFromContext();
+        var managerCode = await GetEmployeeCodeAsync(managerId);
 
         if (string.IsNullOrWhiteSpace(dto.Comment))
             return BadRequest(new { title = "Write your comment first" });
@@ -149,9 +154,8 @@ public class EvaluationsController : ControllerBase
         if (objective == null)
             return NotFound(new { title = "Objective not found" });
 
-        // the objective must belong to one of MY team members
         var isMyTeamMember = await _context.Users
-            .AnyAsync(u => u.Id == objective.UserId && u.ManagerId == managerId && u.IsActive);
+            .AnyAsync(u => u.Id == objective.UserId && u.ManagerCode == managerCode && u.IsActive);
 
         if (!isMyTeamMember)
             return NotFound(new { title = "Objective not found" });

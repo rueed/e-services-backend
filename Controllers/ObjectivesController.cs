@@ -11,23 +11,20 @@ namespace PerformanceApi.Controllers;
 [Authorize]
 public class ObjectivesController : ControllerBase
 {
-    // Dependency injection of the AppDbContext: it is used to read and write the Objectives table.
     private readonly AppDbContext _context;
 
-    private const int MinObjectives = 3; // an employee must submit at least 3 objectives together
+    private const int MinObjectives = 3;
 
     public ObjectivesController(AppDbContext context)
     {
         _context = context;
     }
 
-    // POST api/objectives   (creates a Draft objective)
     [HttpPost]
     public async Task<IActionResult> Create(CreateObjectiveDto dto)
     {
         var userId = GetUserIdFromContext();
 
-        // once something was submitted, no new objectives
         var alreadySubmitted = await _context.Objectives
             .AnyAsync(o => o.UserId == userId && o.Status != ObjectiveStatus.Draft);
         if (alreadySubmitted)
@@ -49,13 +46,11 @@ public class ObjectivesController : ControllerBase
         return Ok(objective);
     }
 
-    // PUT api/objectives/5   (edit a Draft or a Rejected objective)
     [HttpPut("{id}")]
     public async Task<IActionResult> Update(int id, CreateObjectiveDto dto)
     {
         var userId = GetUserIdFromContext();
 
-        // only my own objective
         var objective = await _context.Objectives
             .FirstOrDefaultAsync(o => o.Id == id && o.UserId == userId);
 
@@ -76,7 +71,6 @@ public class ObjectivesController : ControllerBase
         return Ok(objective);
     }
 
-    // GET api/objectives/mine
     [HttpGet("mine")]
     public async Task<IActionResult> GetMine()
     {
@@ -85,9 +79,6 @@ public class ObjectivesController : ControllerBase
         return Ok(objectives);
     }
 
-    // POST api/objectives/submit-drafts   body: { "ids": [1, 2, 3] }
-    // Sends the chosen draft objectives to the manager together (at least 3).
-    // Drafts that are not in the list stay as drafts.
     [HttpPost("submit-drafts")]
     public async Task<IActionResult> SubmitDrafts(SubmitObjectivesDto dto)
     {
@@ -102,7 +93,6 @@ public class ObjectivesController : ControllerBase
         if (ids.Count < MinObjectives)
             return BadRequest(new { title = $"You need at least {MinObjectives} objectives to submit" });
 
-        // only my own objectives (all of them are drafts, checked above)
         var chosen = await _context.Objectives
             .Where(o => o.UserId == userId && ids.Contains(o.Id))
             .ToListAsync();
@@ -121,8 +111,6 @@ public class ObjectivesController : ControllerBase
         return Ok(chosen);
     }
 
-    // POST api/objectives/resubmit-rejected
-    // The employee sends ALL his rejected objectives again (after editing them).
     [HttpPost("resubmit-rejected")]
     public async Task<IActionResult> ResubmitRejected()
     {
@@ -146,23 +134,25 @@ public class ObjectivesController : ControllerBase
         return Ok();
     }
 
-    // GET api/objectives/team   (objectives of the employees who report to me)
     [HttpGet("team")]
     [Authorize(Policy = "Manager")]
     public async Task<IActionResult> GetTeam()
     {
         var managerId = GetUserIdFromContext();
 
+        var managerCode = await _context.Users
+            .Where(u => u.Id == managerId)
+            .Select(u => u.EmployeeCode)
+            .FirstOrDefaultAsync();
+
         var list = await _context.Objectives
-            .Where(o => _context.Users.Any(u => u.Id == o.UserId && u.ManagerId == managerId))
+            .Where(o => _context.Users.Any(u => u.Id == o.UserId && u.ManagerCode == managerCode))
             .OrderByDescending(o => o.CreatedAt)
             .ToListAsync();
 
         return Ok(list);
     }
 
-    // POST api/objectives/team/5/approve
-    // The manager approves ALL pending objectives of one employee together.
     [HttpPost("team/{userId:int}/approve")]
     [Authorize(Policy = "Manager")]
     public async Task<IActionResult> ApproveTeamMember(int userId)
@@ -190,8 +180,6 @@ public class ObjectivesController : ControllerBase
         return Ok();
     }
 
-    // POST api/objectives/team/5/reject   body: { "reason": "..." }
-    // The manager rejects ALL pending objectives of one employee together, with one reason.
     [HttpPost("team/{userId:int}/reject")]
     [Authorize(Policy = "Manager")]
     public async Task<IActionResult> RejectTeamMember(int userId, RejectTeamMemberDto dto)
@@ -222,14 +210,19 @@ public class ObjectivesController : ControllerBase
         return Ok();
     }
 
-    // Is this employee a direct, active report of the manager?
     private async Task<bool> IsInMyTeam(int employeeId, int managerId)
     {
+        var managerCode = await _context.Users
+            .Where(u => u.Id == managerId)
+            .Select(u => u.EmployeeCode)
+            .FirstOrDefaultAsync();
+
+        if (managerCode == null) return false;
+
         return await _context.Users.AnyAsync(u =>
-            u.Id == employeeId && u.ManagerId == managerId && u.IsActive);
+            u.Id == employeeId && u.ManagerCode == managerCode && u.IsActive);
     }
 
-    // Reads the claim "userId" from the JWT token of the current request
     private int GetUserIdFromContext()
     {
         var value = User.FindFirst("userId")?.Value;

@@ -6,8 +6,6 @@ namespace PerformanceApi.Authorization;
 
 public class ManagerRequirement : IAuthorizationRequirement { }
 
-// A "manager" is anyone who has at least one active employee pointing at him
-// via ManagerId (matches commit "Use Manager policy (has direct reports)").
 public class ManagerHandler : AuthorizationHandler<ManagerRequirement>
 {
     private readonly AppDbContext _db;
@@ -18,16 +16,22 @@ public class ManagerHandler : AuthorizationHandler<ManagerRequirement>
     }
 
     protected override async Task HandleRequirementAsync(
-        AuthorizationHandlerContext context, ManagerRequirement requirement)
+        AuthorizationHandlerContext context,
+        ManagerRequirement requirement)
     {
         var value = context.User.FindFirst("userId")?.Value;
-        if (!int.TryParse(value, out var userId))
-            return;
+        if (!int.TryParse(value, out var userId)) return;
 
-        var isManager = await _db.Users.AnyAsync(u =>
-            u.ManagerId == userId && u.IsActive);
+        var myCode = await _db.Users
+            .Where(u => u.Id == userId)
+            .Select(u => u.EmployeeCode)
+            .FirstOrDefaultAsync();
 
-        if (isManager)
-            context.Succeed(requirement);
+        if (myCode == null) return;
+
+        var isManager = await _db.Users
+            .AnyAsync(u => u.ManagerCode == myCode && u.IsActive);
+
+        if (isManager) context.Succeed(requirement);
     }
 }

@@ -3,14 +3,12 @@ using PerformanceApi.Models;
 
 namespace PerformanceApi.Data;
 
-// DEV ONLY: fills an empty database with demo data
 public static class DbSeeder
 {
     public static void Seed(AppDbContext db)
     {
-        if (db.Users.Any()) return; // already has data
+        if (db.Users.Any()) return;
 
-        // ---- departments ----
         int Dept(string name)
         {
             var d = new Department { Name = name };
@@ -24,43 +22,51 @@ public static class DbSeeder
         var mktDept = Dept("Marketing");
         var mgmtDept = Dept("Management");
 
-        // ---- people ----
         var hasher = new PasswordHasher<User>();
-        // all demo accounts use the password:  Demo@123
-        User NewUser(string name, string email, Role role, int deptId, int? managerId = null)
+
+        User NewUser(string employeeCode, string name, string position, string email, int deptId, User? manager = null)
         {
             var u = new User
             {
+                EmployeeCode = employeeCode,
                 FullName = name,
+                DisplayName = name,
                 Email = email,
-                Role = role,
+                Position = position,
                 DepartmentId = deptId,
-                ManagerId = managerId,
+                ManagerCode = manager?.EmployeeCode,
+                ManagerName = manager?.FullName,
+                ManagerEmail = manager?.Email,
                 IsActive = true,
             };
             u.PasswordHash = hasher.HashPassword(u, "Demo@123");
             db.Users.Add(u);
-            db.SaveChanges(); // so u.Id is filled
+            db.SaveChanges();
             return u;
         }
 
-        // a manager is just an employee who has people under him
-        var ceo = NewUser("Rami CEO", "ceo@demo.com", Role.Employee, mgmtDept);
-        var admin = NewUser("Hala HR", "admin@demo.com", Role.Admin, hrDept, ceo.Id);
-        var m1 = NewUser("Manager Demo", "manager@demo.com", Role.Employee, engDept, ceo.Id);
-        var m2 = NewUser("Sara Manager", "sara@demo.com", Role.Employee, mktDept, ceo.Id);
+        void MakeAdmin(User u)
+        {
+            db.UsersRoles.Add(new UsersRole { EmployeeCode = u.EmployeeCode, RoleId = 1 });
+            db.SaveChanges();
+        }
 
-        var noor = NewUser("Noor Ahmad", "noor@demo.com", Role.Employee, engDept, m1.Id);
-        var maya = NewUser("Maya Saleh", "maya@demo.com", Role.Employee, engDept, m1.Id);
-        var omar = NewUser("Omar Khalil", "omar@demo.com", Role.Employee, engDept, m1.Id);
-        var lina = NewUser("Lina Haddad", "lina@demo.com", Role.Employee, engDept, m1.Id);
-        var khaled = NewUser("Khaled Nasser", "khaled@demo.com", Role.Employee, mktDept, m2.Id);
-        var huda = NewUser("Huda Yousef", "huda@demo.com", Role.Employee, mktDept, m2.Id);
-        var yazan = NewUser("Yazan Obeidat", "yazan@demo.com", Role.Employee, mktDept, m2.Id);
+        var ceo = NewUser("EMP001", "Rami CEO", "Chief Executive Officer", "ceo@demo.com", mgmtDept);
+        var admin = NewUser("EMP002", "Hala HR", "HR Administrator", "admin@demo.com", hrDept, ceo);
+        MakeAdmin(admin);
+        var m1 = NewUser("EMP003", "Manager Demo", "Engineering Manager", "manager@demo.com", engDept, ceo);
+        var m2 = NewUser("EMP004", "Sara Manager", "Marketing Manager", "sara@demo.com", mktDept, ceo);
+
+        var noor = NewUser("EMP005", "Noor Ahmad", "Software Engineer", "noor@demo.com", engDept, m1);
+        var maya = NewUser("EMP006", "Maya Saleh", "Software Engineer", "maya@demo.com", engDept, m1);
+        var omar = NewUser("EMP007", "Omar Khalil", "Software Engineer", "omar@demo.com", engDept, m1);
+        var lina = NewUser("EMP008", "Lina Haddad", "UI/UX Designer", "lina@demo.com", engDept, m1);
+        var khaled = NewUser("EMP009", "Khaled Nasser", "Marketing Specialist", "khaled@demo.com", mktDept, m2);
+        var huda = NewUser("EMP010", "Huda Yousef", "Brand Designer", "huda@demo.com", mktDept, m2);
+        var yazan = NewUser("EMP011", "Yazan Obeidat", "Marketing Specialist", "yazan@demo.com", mktDept, m2);
 
         var today = DateTime.Today;
 
-        // ---- objectives ----
         void Obj(User u, string title, string desc, ObjectiveStatus status, int startDays, int endDays,
                  string? reason = null, string? selfEval = null, string? comment = null)
         {
@@ -80,45 +86,35 @@ public static class DbSeeder
             });
         }
 
-        // Noor: all approved, evaluated and commented
         Obj(noor, "Build the reports module", "Deliver 5 reports with export to Excel.", ObjectiveStatus.Approved, -60, 20,
             selfEval: "Finished 4 of 5 reports, the last one is in testing.", comment: "Great progress, keep the same quality.");
         Obj(noor, "Reduce API response time", "Bring average response under 300ms.", ObjectiveStatus.Approved, -30, 45,
             selfEval: "Added caching, average is now 280ms.");
         Obj(noor, "Write unit tests", "Cover the services with 70% tests.", ObjectiveStatus.Approved, -20, 60);
 
-        // Maya: mix
         Obj(maya, "Migrate to .NET 10", "Upgrade the old services.", ObjectiveStatus.Approved, -40, 10,
             selfEval: "Migrated 3 services, one left.", comment: "Please finish the last one before the deadline.");
         Obj(maya, "Improve onboarding docs", "Rewrite the setup guide.", ObjectiveStatus.PendingApproval, -3, 30);
 
-        // Omar: pending
         Obj(omar, "Set up CI pipeline", "Automate build and tests.", ObjectiveStatus.PendingApproval, -2, 25);
         Obj(omar, "Learn Docker", "Containerize the API.", ObjectiveStatus.PendingApproval, -2, 40);
 
-        // Lina: rejected
         Obj(lina, "Redesign the admin pages", "New layout for the admin area.", ObjectiveStatus.Rejected, -10, 15,
             reason: "Too broad, split it into smaller goals.");
 
-        // Khaled: approved + draft
         Obj(khaled, "Launch Q4 campaign", "Plan and launch on 3 channels.", ObjectiveStatus.Approved, -45, 5,
             selfEval: "Launched on 2 channels, third next week.");
         Obj(khaled, "Grow newsletter", "Reach 2,000 subscribers.", ObjectiveStatus.Draft, 0, 90);
 
-        // Huda: approved
         Obj(huda, "Brand guidelines v2", "Update logo and colors guide.", ObjectiveStatus.Approved, -25, 35,
             selfEval: "Draft is ready, waiting for review.", comment: "Nice work, share it with the team.");
 
-        // Yazan: nothing submitted (shows under "Not submitted yet")
-
-        // Admin (HR): his own objectives, approved by the CEO
         Obj(admin, "Improve hiring process", "Cut time-to-hire to 30 days.", ObjectiveStatus.Approved, -30, 40,
             selfEval: "Reduced it to 35 days so far.", comment: "Good, keep pushing.");
         Obj(admin, "Employee satisfaction survey", "Run the Q4 survey.", ObjectiveStatus.PendingApproval, -2, 30);
 
         db.SaveChanges();
 
-        // ---- period evaluations written by managers ----
         void Eval(User manager, User employee, string period, decimal score, string comment)
         {
             db.Evaluations.Add(new Evaluation

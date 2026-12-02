@@ -43,39 +43,7 @@ namespace PerformanceApi.Migrations
                     b.ToTable("Departments");
                 });
 
-<<<<<<< HEAD
             modelBuilder.Entity("PerformanceApi.Models.Evaluation", b =>
-=======
-            modelBuilder.Entity("PerformanceApi.Models.RoleEntity", b =>
-                {
-                    b.Property<int>("RoleId")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("int");
-
-                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("RoleId"));
-
-                    b.Property<string>("RoleName")
-                        .IsRequired()
-                        .HasMaxLength(50)
-                        .HasColumnType("nvarchar(50)");
-
-                    b.HasKey("RoleId");
-
-                    b.HasIndex("RoleName")
-                        .IsUnique();
-
-                    b.ToTable("Role", (string)null);
-
-                    b.HasData(
-                        new
-                        {
-                            RoleId = 1,
-                            RoleName = "Admin"
-                        });
-                });
-
-            modelBuilder.Entity("PerformanceApi.Models.ServicesPermission", b =>
->>>>>>> jana-authlog
                 {
                     b.Property<int>("Id")
                         .ValueGeneratedOnAdd()
@@ -83,7 +51,6 @@ namespace PerformanceApi.Migrations
 
                     SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
 
-<<<<<<< HEAD
                     b.Property<string>("Comment")
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
@@ -168,7 +135,44 @@ namespace PerformanceApi.Migrations
                     b.HasKey("Id");
 
                     b.ToTable("Objectives");
-=======
+                });
+
+            modelBuilder.Entity("PerformanceApi.Models.RoleEntity", b =>
+                {
+                    b.Property<int>("RoleId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("RoleId"));
+
+                    b.Property<string>("RoleName")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.HasKey("RoleId");
+
+                    b.HasIndex("RoleName")
+                        .IsUnique();
+
+                    b.ToTable("Role", (string)null);
+
+                    b.HasData(
+                        new
+                        {
+                            RoleId = 1,
+                            RoleName = "Admin"
+                        });
+                });
+
+            modelBuilder.Entity("PerformanceApi.Models.ServicesPermission", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
                     b.Property<string>("EmployeeCode")
                         .IsRequired()
                         .HasMaxLength(50)
@@ -188,7 +192,6 @@ namespace PerformanceApi.Migrations
                         .IsUnique();
 
                     b.ToTable("ServicesPermission", (string)null);
->>>>>>> jana-authlog
                 });
 
             modelBuilder.Entity("PerformanceApi.Models.User", b =>
