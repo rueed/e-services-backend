@@ -81,8 +81,7 @@ public static class DbSeeder
                 RejectionReason = reason,
                 SelfEvaluation = selfEval,
                 SelfEvaluatedAt = selfEval == null ? null : today.AddDays(-2),
-                ManagerComment = comment,
-                ManagerCommentedAt = comment == null ? null : today.AddDays(-1),
+
             });
         }
 

@@ -115,6 +115,9 @@ public class EvaluationsController : ControllerBase
     {
         var userId = GetUserIdFromContext();
 
+        if (dto.Rating < 1 || dto.Rating > 5)
+            return BadRequest(new { title = "Rating must be between 1 and 5" });
+
         if (string.IsNullOrWhiteSpace(dto.Text))
             return BadRequest(new { title = "Write your evaluation first" });
 
@@ -130,6 +133,7 @@ public class EvaluationsController : ControllerBase
         if (objective.Status != ObjectiveStatus.Approved)
             return BadRequest(new { title = "Only approved objectives can be evaluated" });
 
+        objective.SelfRating = dto.Rating;
         objective.SelfEvaluation = dto.Text.Trim();
         objective.SelfEvaluatedAt = DateTime.UtcNow;
         await _context.SaveChangesAsync();
@@ -137,18 +141,27 @@ public class EvaluationsController : ControllerBase
         return Ok(objective);
     }
 
-    [HttpPut("objectives/{id:int}/comment")]
+    [HttpGet("objectives/pending-evaluation")]
+    public async Task<IActionResult> GetPendingEvaluation()
+    {
+        var userId = GetUserIdFromContext();
+
+        var list = await _context.Objectives
+            .Where(o => o.UserId == userId
+                     && o.Status == ObjectiveStatus.Approved
+                     && o.SelfRating == null)
+            .Select(o => new { o.Id, o.Title })
+            .ToListAsync();
+
+        return Ok(new { count = list.Count, items = list });
+    }
+
+    [HttpPut("objectives/{id:int}/review")]
     [Authorize(Policy = "Manager")]
-    public async Task<IActionResult> SaveManagerComment(int id, ManagerCommentDto dto)
+    public async Task<IActionResult> ReviewObjectiveRating(int id, ManagerRatingReviewDto dto)
     {
         var managerId = GetUserIdFromContext();
         var managerCode = await GetEmployeeCodeAsync(managerId);
-
-        if (string.IsNullOrWhiteSpace(dto.Comment))
-            return BadRequest(new { title = "Write your comment first" });
-
-        if (dto.Comment.Length > 2000)
-            return BadRequest(new { title = "Comment is too long (max 2000 characters)" });
 
         var objective = await _context.Objectives.FirstOrDefaultAsync(o => o.Id == id);
         if (objective == null)
@@ -160,11 +173,23 @@ public class EvaluationsController : ControllerBase
         if (!isMyTeamMember)
             return NotFound(new { title = "Objective not found" });
 
-        if (string.IsNullOrWhiteSpace(objective.SelfEvaluation))
-            return BadRequest(new { title = "The employee has not written an evaluation yet" });
+        if (objective.SelfRating == null)
+            return BadRequest(new { title = "The employee has not rated this objective yet" });
 
-        objective.ManagerComment = dto.Comment.Trim();
-        objective.ManagerCommentedAt = DateTime.UtcNow;
+        if (dto.Rating.HasValue)
+        {
+            if (dto.Rating < 1 || dto.Rating > 5)
+                return BadRequest(new { title = "Rating must be between 1 and 5" });
+
+            objective.ManagerRating = dto.Rating.Value;
+            objective.ManagerAccepted = false;
+        }
+        else
+        {
+            objective.ManagerRating = objective.SelfRating;
+            objective.ManagerAccepted = true;
+        }
+
         await _context.SaveChangesAsync();
 
         return Ok(objective);
