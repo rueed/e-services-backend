@@ -1,4 +1,4 @@
-# Performance Hub - Backend
+# E-Services - Backend
 
 .NET 10 Web API (Controllers) + EF Core 10 + SQL Server LocalDB.
 The frontend lives in the `performance-hub-frontend` repo.
