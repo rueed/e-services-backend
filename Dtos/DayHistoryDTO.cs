@@ -115,8 +115,7 @@ namespace TimeSheetSystem.Dtos
         string? Description,
         DateOnly StartDate,
         DateOnly EndDate,
-        int ProjectId,
-        int ManagerId);
+        int ProjectId);
 
     public record AssignTaskRequest(
         List<int> EmployeeIds);

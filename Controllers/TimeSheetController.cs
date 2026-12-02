@@ -212,8 +212,6 @@ private int CurrentUserId
             CreateTaskRequest request)
         {
             int managerId = CurrentUserId;
-            if (request.ManagerId != managerId)
-                return BadRequest(new { message = "The manager has changed. Reload the page and try again." });
 
             try
             {
