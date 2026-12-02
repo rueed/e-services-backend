@@ -63,9 +63,16 @@ var app = builder.Build();   // هون بنبني الابلكيشن من الب
 
 if (app.Environment.IsDevelopment())
 {
-    app.MapOpenApi();
+    using var scope = app.Services.CreateScope();
+    var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+    DbSeeder.Seed(db);
 }
 
+if (app.Environment.IsDevelopment())
+{
+    app.MapOpenApi();
+}
+//request pipeline; middleware sequence
 app.UseHttpsRedirection(); //Middleware
 app.UseCors("Frontend");
 // must come before UseAuthorization

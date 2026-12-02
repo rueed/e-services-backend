@@ -14,6 +14,10 @@ public class Objective //every class in EF is a table in the database
     public int? ReviewedByUserId { get; set; }
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }
+    public string? SelfEvaluation { get; set; }
+    public DateTime? SelfEvaluatedAt { get; set; }
+    public string? ManagerComment { get; set; }
+    public DateTime? ManagerCommentedAt { get; set; }
 
 }
 //EF is the translation layer between the database and the application.
