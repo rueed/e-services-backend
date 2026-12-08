@@ -91,10 +91,12 @@ namespace TimeSheetSystem.Services
                 WeekStart, status, totalMinutes,
                 rows.Values.OrderBy(r => r.ProjectName).ToList());
         }
+        private static bool IsWorkday(DateOnly workDate) =>
+            workDate.DayOfWeek is not (DayOfWeek.Friday or DayOfWeek.Saturday);
+
         private static void ValidateEditableDate(DateOnly workDate)
         {
-            if (workDate.DayOfWeek == DayOfWeek.Friday ||
-                workDate.DayOfWeek == DayOfWeek.Saturday)
+            if (!IsWorkday(workDate))
                 throw new BusinessException("Work days are Sunday to Thursday.");
 
             if (workDate != DateOnly.FromDateTime(DateTime.Today))
@@ -255,11 +257,12 @@ namespace TimeSheetSystem.Services
         public async Task<List<WeekHistoryDto>> GetHistory(
             int employeeId, DateOnly? From = null, DateOnly? ToDate = null)
         {
+            var today = DateOnly.FromDateTime(DateTime.Today);
             var query = _db.Timesheets
                 .AsNoTracking()
                 .Include(t => t.Entries)
                     .ThenInclude(e => e.Task)
-                .Where(t => t.EmployeeId == employeeId);
+                .Where(t => t.EmployeeId == employeeId && t.WorkDate <= today);
 
             if (From.HasValue)
                 query = query.Where(t => t.WorkDate >= From.Value);
@@ -275,6 +278,7 @@ namespace TimeSheetSystem.Services
 
             // 1. Put the days into groups, one group = one week (newest week first)
             var weekGroups = sheets
+                .Where(s => IsWorkday(s.WorkDate))
                 .GroupBy(s => s.WeekStartDate)
                 .OrderByDescending(g => g.Key);
 
@@ -437,13 +441,12 @@ namespace TimeSheetSystem.Services
             return task;
         }
 
-        private IQueryable<AvailableTask> OwnedTasks(int managerId) =>
-            _db.AvailableTasks.Where(t => t.CreatedByManagerId == managerId
-                && t.Project != null
+        private IQueryable<AvailableTask> TasksInAssignedProjects(int managerId) =>
+            _db.AvailableTasks.Where(t => t.Project != null
                 && t.Project.ManagerAssignments.Any(a => a.ManagerId == managerId));
 
-        private IQueryable<AvailableTask> ManageableTasks(int managerId) =>
-            OwnedTasks(managerId).Where(t => t.IsActive && t.Project!.IsActive);
+        private IQueryable<AvailableTask> OwnedTasks(int managerId) =>
+            TasksInAssignedProjects(managerId).Where(t => t.CreatedByManagerId == managerId);
 
         private async Task<AvailableTask> GetTaskForChange(int taskId, int managerId)
         {
@@ -464,10 +467,17 @@ namespace TimeSheetSystem.Services
             return task;
         }
 
+        private IQueryable<TimeSheetEntry> UnsubmittedEntries() =>
+            _db.TimesheetEntry.Where(e => e.Timesheet.Status == "Draft" || e.Timesheet.Status == "Rejected");
+
         public async Task DeleteTask(int taskId, int managerId)
         {
             await using var transaction = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
             var task = await GetTaskForChange(taskId, managerId);
+
+            if (await UnsubmittedEntries().AnyAsync(e => e.TaskId == taskId))
+                throw new BusinessException("This task cannot be deleted because employees have unsubmitted timesheet entries associated with it.");
+
             task.IsActive = false;
             await _db.SaveChangesAsync();
             await transaction.CommitAsync();
@@ -475,16 +485,17 @@ namespace TimeSheetSystem.Services
 
         public async Task<List<TaskListItem>> GetTasks(int managerId, int projectId)
         {
-            DateOnly today = DateOnly.FromDateTime(DateTime.Today);
+            if (!await _db.ProjectManagerAssignments
+                    .AnyAsync(a => a.ManagerId == managerId && a.ProjectId == projectId))
+                throw new UnauthorizedAccessException("This project is not assigned to you.");
 
-            var managers = await GetManagers();
-            var creatorName = managers.Find(manager => manager.Id == managerId)?.Name
-                ?? $"Manager #{managerId}";
+            var today = DateOnly.FromDateTime(DateTime.Today);
 
-            return await ManageableTasks(managerId)
+            return await TasksInAssignedProjects(managerId)
                 .AsNoTracking()
-                .Where(t => t.ProjectId == projectId && t.StartDate <= today && t.EndDate >= today)
+                .Where(t => t.ProjectId == projectId)
                 .OrderByDescending(t => t.EndDate)
+                .ThenBy(t => t.Id)
                 .Select(t => new TaskListItem(
                     t.Id,
                     t.Name,
@@ -494,16 +505,22 @@ namespace TimeSheetSystem.Services
                     t.EndDate < today,
                     t.ProjectId,
                     t.Project!.Name,
-                    creatorName))
+                    t.CreatedByManagerId,
+                    _db.Users.Where(u => u.Id == t.CreatedByManagerId)
+                        .Select(u => u.FullName).FirstOrDefault(),
+                    t.IsActive && t.Project!.IsActive,
+                    t.CreatedByManagerId == managerId))
                 .ToListAsync();
         }
 
         public async Task<List<int>> GetAssignedEmployeeIds(int taskId, int managerId)
         {
-            var tasks = ManageableTasks(managerId);
+            await GetTaskForChange(taskId, managerId);
+            var ownedTasks = OwnedTasks(managerId);
+
             return await _db.TaskAssignments
                 .AsNoTracking()
-                .Where(a => a.TaskId == taskId && tasks.Any(t => t.Id == a.TaskId))
+                .Where(a => a.TaskId == taskId && ownedTasks.Any(t => t.Id == a.TaskId))
                 .Select(a => a.EmployeeId)
                 .Distinct()
                 .ToListAsync();
@@ -515,7 +532,11 @@ namespace TimeSheetSystem.Services
 
             var task = await GetTaskForChange(TaskId, ManagerId);
 
-            if (task.EndDate < DateOnly.FromDateTime(DateTime.Today))
+            var today = DateOnly.FromDateTime(DateTime.Today);
+            if (task.StartDate > today)
+                throw new BusinessException("This task has not started. It can't be assigned.");
+
+            if (task.EndDate < today)
                 throw new BusinessException("This task has ended. It can't be assigned.");
 
             // skip employees who already have this task
@@ -672,6 +693,7 @@ namespace TimeSheetSystem.Services
         }
         public async Task DeleteProject(int projectId, int projectManagerId)
         {
+            await using var transaction = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
             var project = _db.Projects.Where(p => p.Id == projectId);
             var ownerId = await project.Select(p => (int?)p.CreatedBy).SingleOrDefaultAsync();
             if (ownerId is null)
@@ -680,7 +702,9 @@ namespace TimeSheetSystem.Services
             if (ownerId != projectManagerId)
                 throw new UnauthorizedAccessException();
 
-            await using var transaction = await _db.Database.BeginTransactionAsync();
+            if (await UnsubmittedEntries().AnyAsync(e => e.Task.ProjectId == projectId))
+                throw new BusinessException("This project cannot be deleted because employees have unsubmitted timesheet entries associated with its tasks.");
+
             await project.Where(p => p.CreatedBy == projectManagerId && p.IsActive)
                 .ExecuteUpdateAsync(setters => setters.SetProperty(p => p.IsActive, false));
             await _db.AvailableTasks.Where(t => t.ProjectId == projectId && t.IsActive)

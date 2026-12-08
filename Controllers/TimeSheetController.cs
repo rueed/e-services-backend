@@ -176,7 +176,7 @@ private int CurrentUserId
         }
 
 
-        // Get the current manager's active tasks for the selected project
+        // Get all tasks for a project assigned to the current manager
 
         [Authorize(Policy = "Manager")]
         [HttpGet("manager/tasks")]
@@ -185,7 +185,14 @@ private int CurrentUserId
             if (projectId <= 0)
                 return BadRequest(new { message = "Select a project first." });
 
-            return Ok(await _service.GetTasks(CurrentUserId, projectId));
+            try
+            {
+                return Ok(await _service.GetTasks(CurrentUserId, projectId));
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new { message = ex.Message });
+            }
         }
 
 
@@ -266,9 +273,15 @@ private int CurrentUserId
             var team = await _directory
                 .GetTeamEmployeeIds(CurrentUserId);
 
-            var assigned = await _service.GetAssignedEmployeeIds(taskId, CurrentUserId);
-
-            return Ok(assigned.Where(id => team.Contains(id)).ToList());
+            try
+            {
+                var assigned = await _service.GetAssignedEmployeeIds(taskId, CurrentUserId);
+                return Ok(assigned.Where(id => team.Contains(id)).ToList());
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new { message = ex.Message });
+            }
         }
 
 

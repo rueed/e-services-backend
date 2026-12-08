@@ -73,7 +73,14 @@ namespace TimeSheetSystem.Dtos
         bool IsEnded,
         int? ProjectId,
         string ProjectName,
-        string CreatedByName);
+        int? CreatedByManagerId,
+        string? CreatedByName,
+        bool IsActive,
+        bool CanManage);
+//============================================================
+
+
+
 
     public record ProjectListItem(
         int Id,
