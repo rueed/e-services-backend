@@ -32,8 +32,11 @@ builder.Services.AddCors(options =>
 builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseSqlServer(builder.Configuration.GetConnectionString("DefaultConnection")));
 builder.Services.AddScoped<TokenService>();
-// Timesheet services
+//--------------------------------------------------
+// Timesheet services- OVertime services
 builder.Services.AddScoped<TimeSheetService>();
+builder.Services.AddScoped<OvertimeService>();
+//--------------------------------------------------
 builder.Services.AddScoped<IEmployeeDirectory, EmployeeDirectory>();
 
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)

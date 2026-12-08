@@ -22,13 +22,14 @@ public class AppDbContext : DbContext
     public DbSet<RoleEntity> Roles => Set<RoleEntity>();
     public DbSet<UsersRole> UsersRoles => Set<UsersRole>();
     public DbSet<ServicesPermission> ServicesPermissions => Set<ServicesPermission>();
-    // Sereen: Timesheet and Project Management
+    // Sereen: Timesheet-overtime and Project Management
 public DbSet<TimeSheet> Timesheets { get; set; }
 public DbSet<TimeSheetEntry> TimesheetEntry { get; set; }
 public DbSet<AvailableTask> AvailableTasks { get; set; }
 public DbSet<TaskAssignment> TaskAssignments { get; set; }
 public DbSet<Project> Projects { get; set; }
 public DbSet<ProjectManagerAssignment> ProjectManagerAssignments { get; set; }
+public DbSet<OvertimeRequest> OvertimeRequests { get; set; }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -92,6 +93,30 @@ public DbSet<ProjectManagerAssignment> ProjectManagerAssignments { get; set; }
             .HasForeignKey(t => t.CreatedByManagerId)
             .OnDelete(DeleteBehavior.Restrict);
 
+// Overtime relationships ==========
+
+modelBuilder.Entity<OvertimeRequest>()
+    .HasOne<User>()
+    .WithMany()
+    .HasForeignKey(x => x.EmployeeId)
+    .OnDelete(DeleteBehavior.Restrict);
+
+modelBuilder.Entity<OvertimeRequest>()
+    .HasOne(x => x.Project)
+    .WithMany()
+    .HasForeignKey(x => x.ProjectId)
+    .OnDelete(DeleteBehavior.Restrict);
+
+modelBuilder.Entity<OvertimeRequest>()
+    .HasOne<User>()
+    .WithMany()
+    .HasForeignKey(x => x.ApprovedBy)
+    .OnDelete(DeleteBehavior.Restrict);
+
+
+
+//=====================
+//=====================
         // Ruaa: Score has up to 5 digits, 2 after the decimal point (e.g. 100.00)
         modelBuilder.Entity<Evaluation>()
             .Property(e => e.Score)

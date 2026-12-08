@@ -1,0 +1,45 @@
+using System.Text.Json.Serialization;
+
+namespace PerformanceApi.Dtos;
+
+public record SaveOvertimeRequestDto(
+    int ProjectId,
+    DateOnly StartDate,
+    DateOnly EndDate,
+    [property: JsonRequired] TimeOnly StartTime,
+    [property: JsonRequired] TimeOnly EndTime,
+    string Reason
+);
+
+public record OvertimeRequestDto(
+    int Id,
+    int EmployeeId,
+    string EmployeeName,
+    string DepartmentName,
+    int ProjectId,
+    string ProjectName,
+    DateOnly StartDate,
+    DateOnly EndDate,
+    TimeOnly StartTime,
+    TimeOnly EndTime,
+    int TotalMinutes,
+    string Reason,
+    string Status,
+    DateTime SubmittedAt,
+    int? ApprovedBy,
+    DateTime? ApprovedAt,
+    string? RejectionReason
+);
+
+// Project information used to populate the project dropdown.
+public record OvertimeProjectDto(
+    int Id,
+    string Name
+);
+
+// Information about the authenticated employee.
+public record OvertimeEmployeeDto(
+    int EmployeeId,
+    string EmployeeName,
+    string DepartmentName
+);

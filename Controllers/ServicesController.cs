@@ -63,6 +63,18 @@ public class ServicesController : ControllerBase
                 canApprove = isManager
             });
         }
+        bool canSubmitOvertime = !excludedServices.Contains("Overtime");
+
+if (canSubmitOvertime || isManager)
+{
+    services.Add(new
+    {
+        name = "Overtime",
+        canSubmit = canSubmitOvertime,
+        canApprove = isManager
+    });
+}
+
 
         return Ok(services);
     }
