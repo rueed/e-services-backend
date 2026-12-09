@@ -14,9 +14,6 @@ public class Objective //every class in EF is a table in the database
     public int? ReviewedByUserId { get; set; }
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }
-    public string? SelfEvaluation { get; set; }
-    public DateTime? SelfEvaluatedAt { get; set; }
-
     public int? SelfRating { get; set; }      
     public int? ManagerRating { get; set; }    
     public bool? ManagerAccepted { get; set; } 

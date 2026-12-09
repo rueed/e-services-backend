@@ -110,12 +110,6 @@ namespace PerformanceApi.Migrations
                     b.Property<int?>("ReviewedByUserId")
                         .HasColumnType("int");
 
-                    b.Property<DateTime?>("SelfEvaluatedAt")
-                        .HasColumnType("datetime2");
-
-                    b.Property<string>("SelfEvaluation")
-                        .HasColumnType("nvarchar(max)");
-
                     b.Property<int?>("SelfRating")
                         .HasColumnType("int");
 

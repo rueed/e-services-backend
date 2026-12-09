@@ -67,8 +67,18 @@ public static class DbSeeder
 
         var today = DateTime.Today;
 
+        // selfRating/managerRating/managerAccepted let us seed an objective already at a
+        // given point in the rating workflow (used below to make each employee's whole
+        // batch of objectives sit at ONE consistent stage, matching the single combined
+        // status badge on the Evaluations pages: null/null = needs rating,
+        // set/null = waiting for manager, set/set+true = accepted, set/set+false = re-evaluated).
+        //
+        // Every employee below has EITHER 0 objectives at a given status, OR at least 3 —
+        // objectives only move past Draft together, as one submitted/approved/rejected batch
+        // (see ObjectivesController.SubmitDrafts, MinObjectives = 3), so 1 or 2 at a
+        // non-Draft status would never happen for real.
         void Obj(User u, string title, string desc, ObjectiveStatus status, int startDays, int endDays,
-                 string? reason = null, string? selfEval = null, string? comment = null)
+               string? reason = null, int? selfRating = null, int? managerRating = null, bool? managerAccepted = null)
         {
             db.Objectives.Add(new Objective
             {
@@ -79,38 +89,66 @@ public static class DbSeeder
                 StartDate = today.AddDays(startDays),
                 EndDate = today.AddDays(endDays),
                 RejectionReason = reason,
-                SelfEvaluation = selfEval,
-                SelfEvaluatedAt = selfEval == null ? null : today.AddDays(-2),
-
+                SelfRating = selfRating,
+                ManagerRating = managerRating,
+                ManagerAccepted = managerAccepted,
             });
         }
 
+        // Noor: whole batch already reviewed and accepted as-is ("Accepted" badge).
         Obj(noor, "Build the reports module", "Deliver 5 reports with export to Excel.", ObjectiveStatus.Approved, -60, 20,
-            selfEval: "Finished 4 of 5 reports, the last one is in testing.", comment: "Great progress, keep the same quality.");
+            selfRating: 5, managerRating: 5, managerAccepted: true);
         Obj(noor, "Reduce API response time", "Bring average response under 300ms.", ObjectiveStatus.Approved, -30, 45,
-            selfEval: "Added caching, average is now 280ms.");
-        Obj(noor, "Write unit tests", "Cover the services with 70% tests.", ObjectiveStatus.Approved, -20, 60);
+            selfRating: 4, managerRating: 4, managerAccepted: true);
+        Obj(noor, "Write unit tests", "Cover the services with 70% tests.", ObjectiveStatus.Approved, -20, 60,
+            selfRating: 4, managerRating: 4, managerAccepted: true);
 
+        // Maya: rated herself on all 3, manager hasn't reviewed yet ("Waiting for manager" badge).
         Obj(maya, "Migrate to .NET 10", "Upgrade the old services.", ObjectiveStatus.Approved, -40, 10,
-            selfEval: "Migrated 3 services, one left.", comment: "Please finish the last one before the deadline.");
-        Obj(maya, "Improve onboarding docs", "Rewrite the setup guide.", ObjectiveStatus.PendingApproval, -3, 30);
+            selfRating: 4);
+        Obj(maya, "Improve onboarding docs", "Rewrite the setup guide.", ObjectiveStatus.Approved, -35, 15,
+            selfRating: 4);
+        Obj(maya, "Set up logging dashboard", "Centralize service logs.", ObjectiveStatus.Approved, -30, 20,
+            selfRating: 3);
 
+        // Omar: a full batch submitted together, still waiting on the manager's objective approval
+        // (a different stage than evaluation — nothing to rate yet).
         Obj(omar, "Set up CI pipeline", "Automate build and tests.", ObjectiveStatus.PendingApproval, -2, 25);
         Obj(omar, "Learn Docker", "Containerize the API.", ObjectiveStatus.PendingApproval, -2, 40);
+        Obj(omar, "Improve test coverage", "Raise coverage above 80%.", ObjectiveStatus.PendingApproval, -2, 35);
 
+        // Lina: a full batch rejected together (rejection applies to the whole pending batch at once).
         Obj(lina, "Redesign the admin pages", "New layout for the admin area.", ObjectiveStatus.Rejected, -10, 15,
             reason: "Too broad, split it into smaller goals.");
+        Obj(lina, "Create a design system", "Shared components and tokens.", ObjectiveStatus.Rejected, -10, 15,
+            reason: "Too broad, split it into smaller goals.");
+        Obj(lina, "Audit accessibility", "Check color contrast and keyboard nav.", ObjectiveStatus.Rejected, -10, 15,
+            reason: "Too broad, split it into smaller goals.");
 
+        // Khaled: whole batch reviewed and re-evaluated with a different number ("Re-evaluated" badge).
         Obj(khaled, "Launch Q4 campaign", "Plan and launch on 3 channels.", ObjectiveStatus.Approved, -45, 5,
-            selfEval: "Launched on 2 channels, third next week.");
-        Obj(khaled, "Grow newsletter", "Reach 2,000 subscribers.", ObjectiveStatus.Draft, 0, 90);
+            selfRating: 3, managerRating: 4, managerAccepted: false);
+        Obj(khaled, "Grow newsletter", "Reach 2,000 subscribers.", ObjectiveStatus.Approved, -40, 20,
+            selfRating: 4, managerRating: 3, managerAccepted: false);
+        Obj(khaled, "Run social media ads", "Launch paid campaigns on 2 platforms.", ObjectiveStatus.Approved, -35, 25,
+            selfRating: 5, managerRating: 4, managerAccepted: false);
 
-        Obj(huda, "Brand guidelines v2", "Update logo and colors guide.", ObjectiveStatus.Approved, -25, 35,
-            selfEval: "Draft is ready, waiting for review.", comment: "Nice work, share it with the team.");
+        // Huda: approved, nothing rated yet ("Needs rating" badge).
+        Obj(huda, "Brand guidelines v2", "Update logo and colors guide.", ObjectiveStatus.Approved, -25, 35);
+        Obj(huda, "Redesign packaging", "New packaging for the product line.", ObjectiveStatus.Approved, -20, 40);
+        Obj(huda, "Social media style guide", "Define templates per platform.", ObjectiveStatus.Approved, -15, 45);
 
+        // Yazan: still drafting, below the 3 needed to submit — shows the "can't submit yet" state.
+        Obj(yazan, "Competitor analysis report", "Survey the top 5 competitors.", ObjectiveStatus.Draft, 0, 60);
+        Obj(yazan, "Improve ad targeting", "Tighten audience segments.", ObjectiveStatus.Draft, 0, 60);
+
+        // Admin: approved batch, mid-way through rating herself (2 done, 1 still to rate) —
+        // shows both the "Needs rating" and "Already rated" sections populated at once.
         Obj(admin, "Improve hiring process", "Cut time-to-hire to 30 days.", ObjectiveStatus.Approved, -30, 40,
-            selfEval: "Reduced it to 35 days so far.", comment: "Good, keep pushing.");
-        Obj(admin, "Employee satisfaction survey", "Run the Q4 survey.", ObjectiveStatus.PendingApproval, -2, 30);
+            selfRating: 5);
+        Obj(admin, "Employee satisfaction survey", "Run the Q4 survey.", ObjectiveStatus.Approved, -25, 35,
+            selfRating: 4);
+        Obj(admin, "Update onboarding checklist", "Refresh the new-hire checklist.", ObjectiveStatus.Approved, -20, 30);
 
         db.SaveChanges();
 

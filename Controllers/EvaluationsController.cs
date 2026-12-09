@@ -118,12 +118,6 @@ public class EvaluationsController : ControllerBase
         if (dto.Rating < 1 || dto.Rating > 5)
             return BadRequest(new { title = "Rating must be between 1 and 5" });
 
-        if (string.IsNullOrWhiteSpace(dto.Text))
-            return BadRequest(new { title = "Write your evaluation first" });
-
-        if (dto.Text.Length > 2000)
-            return BadRequest(new { title = "Evaluation is too long (max 2000 characters)" });
-
         var objective = await _context.Objectives
             .FirstOrDefaultAsync(o => o.Id == id && o.UserId == userId);
 
@@ -134,8 +128,6 @@ public class EvaluationsController : ControllerBase
             return BadRequest(new { title = "Only approved objectives can be evaluated" });
 
         objective.SelfRating = dto.Rating;
-        objective.SelfEvaluation = dto.Text.Trim();
-        objective.SelfEvaluatedAt = DateTime.UtcNow;
         await _context.SaveChangesAsync();
 
         return Ok(objective);
