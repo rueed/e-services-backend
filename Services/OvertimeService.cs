@@ -49,11 +49,11 @@ public class OvertimeService
 
         var result = new List<OvertimeProjectDto>();//empty dto to hold specific fields from the project object 
 
-        foreach (var project in projects)
+        foreach (var pro in projects)
         {
             result.Add(new OvertimeProjectDto(
-                project.Id,
-                project.Name
+                pro.Id,
+                pro.Name
             ));
         }
 

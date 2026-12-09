@@ -27,6 +27,8 @@ public class OvertimeController : ControllerBase
     {
         get
         {
+            //read the logged-in user's id 
+            // out of the JWT token and give it back as a number,
             var userId = User.FindFirstValue("userId");
 
             if (!int.TryParse(userId, out int id))
@@ -64,7 +66,7 @@ public class OvertimeController : ControllerBase
     [HttpGet("projects")]
     public async Task<IActionResult> GetAssignedProjects()
     {
-        if (CurrentUserId is not int employeeId) return Unauthorized();
+        if (CurrentUserId is not int employeeId) return Unauthorized();//401 Unauthorized,
         if (!await CanUseOvertimeAsync(employeeId)) return Forbid();
 
         var projects = await _service
