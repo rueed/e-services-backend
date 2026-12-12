@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Mvc;
 using TimeSheetSystem.Dtos;
 using TimeSheetSystem.Services;
 using Microsoft.AspNetCore.Authorization;
+using PerformanceApi.Authorization;
 using System.Security.Claims;
 
 namespace TimeSheetSystem.Controllers
@@ -128,6 +129,7 @@ private int CurrentUserId
 
 
         [HttpPost("submit")]
+        [Authorize(Policy = ServiceSubmissionRequirement.TimesheetPolicy)]
         public async Task<IActionResult> SubmitWeek(
             SubmitWeekRequest request)
         {

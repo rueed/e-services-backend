@@ -18,17 +18,20 @@ public class AppDbContext : DbContext
 
     // Jana: Users, Departments, Roles, Permissions
     public DbSet<User> Users => Set<User>();
+    public DbSet<PasswordSetupToken> PasswordSetupTokens => Set<PasswordSetupToken>();
     public DbSet<Department> Departments => Set<Department>();
     public DbSet<RoleEntity> Roles => Set<RoleEntity>();
     public DbSet<UsersRole> UsersRoles => Set<UsersRole>();
     public DbSet<ServicesPermission> ServicesPermissions => Set<ServicesPermission>();
+    public DbSet<ConfiguredService> ConfiguredServices => Set<ConfiguredService>();
+
     // Sereen: Timesheet and Project Management
-public DbSet<TimeSheet> Timesheets { get; set; }
-public DbSet<TimeSheetEntry> TimesheetEntry { get; set; }
-public DbSet<AvailableTask> AvailableTasks { get; set; }
-public DbSet<TaskAssignment> TaskAssignments { get; set; }
-public DbSet<Project> Projects { get; set; }
-public DbSet<ProjectManagerAssignment> ProjectManagerAssignments { get; set; }
+    public DbSet<TimeSheet> Timesheets { get; set; }
+    public DbSet<TimeSheetEntry> TimesheetEntry { get; set; }
+    public DbSet<AvailableTask> AvailableTasks { get; set; }
+    public DbSet<TaskAssignment> TaskAssignments { get; set; }
+    public DbSet<Project> Projects { get; set; }
+    public DbSet<ProjectManagerAssignment> ProjectManagerAssignments { get; set; }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -115,7 +118,7 @@ public DbSet<ProjectManagerAssignment> ProjectManagerAssignments { get; set; }
 
             entity.HasIndex(u => u.Email).IsUnique();
 
-            entity.Property(u => u.PasswordHash).IsRequired();
+            entity.Property(u => u.PasswordHash).IsRequired(false);
 
             entity.Property(u => u.ManagerCode).HasMaxLength(50);
             entity.Property(u => u.ManagerName).HasMaxLength(150);
@@ -181,6 +184,29 @@ public DbSet<ProjectManagerAssignment> ProjectManagerAssignments { get; set; }
                   .HasForeignKey(sp => sp.EmployeeCode)
                   .HasPrincipalKey(u => u.EmployeeCode)
                   .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<ConfiguredService>(entity =>
+        {
+            entity.ToTable("ServiceCatalog", "dbo");
+            entity.HasKey(service => service.Name);
+            entity.Property(service => service.Name).HasMaxLength(100).UseCollation("Latin1_General_100_CI_AS");
+        });
+
+        // Jana: Password Setup OTP
+        modelBuilder.Entity<PasswordSetupToken>(entity =>
+        {
+            entity.HasKey(t => t.Id);
+
+            entity.Property(t => t.OtpHash)
+                  .IsRequired();
+
+            entity.HasOne(t => t.User)
+                  .WithMany()
+                  .HasForeignKey(t => t.UserId)
+                  .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasIndex(t => t.UserId);
         });
     }
 }

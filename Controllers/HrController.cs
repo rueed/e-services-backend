@@ -22,7 +22,7 @@ public class HrController : ControllerBase
     private async Task<List<string>> GetAdminCodesAsync()
     {
         return await _context.UsersRoles
-            .Where(ur => ur.Role.RoleName == "Admin")
+            .Where(ur => ur.Role!.RoleName == "Admin" || ur.Role.RoleName == "SuperAdmin")
             .Select(ur => ur.EmployeeCode)
             .ToListAsync();
     }

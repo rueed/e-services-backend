@@ -1,10 +1,10 @@
 ﻿using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using PerformanceApi.Data;
 using PerformanceApi.Dtos;
 using PerformanceApi.Models;
+using PerformanceApi.Services;
 
 namespace PerformanceApi.Controllers;
 
@@ -14,11 +14,12 @@ namespace PerformanceApi.Controllers;
 public class UsersController : ControllerBase
 {
     private readonly AppDbContext _db;
-    private readonly PasswordHasher<User> _hasher = new();
+    private readonly AccountRoles _roles;
 
-    public UsersController(AppDbContext db)
+    public UsersController(AppDbContext db, AccountRoles roles)
     {
         _db = db;
+        _roles = roles;
     }
 
     private int CurrentUserId =>
@@ -172,10 +173,9 @@ public class UsersController : ControllerBase
             ManagerName = manager?.FullName,
             ManagerEmail = manager?.Email,
 
-            IsActive = true
+            IsActive = true,
+            PasswordHash = null
         };
-
-        user.PasswordHash = _hasher.HashPassword(user, dto.Password);
 
         _db.Users.Add(user);
         await _db.SaveChangesAsync();
@@ -315,17 +315,19 @@ public class UsersController : ControllerBase
     // Check Admin role from UsersRole table
     private async Task<bool> IsAdminAsync(string employeeCode)
     {
-        return await _db.UsersRoles.AnyAsync(ur =>
-            ur.EmployeeCode == employeeCode &&
-            ur.Role!.RoleName == "Admin");
+        return await _roles.Administrators.AnyAsync(link => link.EmployeeCode == employeeCode);
     }
 
     // Convert User to UserDto
     private async Task<UserDto> ToDtoAsync(User user)
     {
-        bool isAdmin = await IsAdminAsync(user.EmployeeCode);
+        var role = await _roles.Administrators.Where(link => link.EmployeeCode == user.EmployeeCode)
+            .Select(link => link.Role!.RoleName)
+            .OrderByDescending(role => role == AccountRoles.SuperAdmin)
+            .ThenByDescending(role => role == AccountRoles.Admin)
+            .FirstOrDefaultAsync() ?? AccountRoles.Employee;
 
-        bool isManager = user.IsActive && !isAdmin &&
+        bool isManager = user.IsActive && role == AccountRoles.Employee &&
             await _db.Users.AnyAsync(u =>
                 u.ManagerCode == user.EmployeeCode &&
                 u.IsActive);
@@ -348,7 +350,7 @@ public class UsersController : ControllerBase
             IsActive = user.IsActive,
             IsManager = isManager,
 
-            Role = isAdmin ? "Admin" : "Employee"
+            Role = role
         };
     }
 }

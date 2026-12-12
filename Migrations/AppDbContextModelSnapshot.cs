@@ -241,7 +241,6 @@ namespace PerformanceApi.Migrations
                         .HasColumnType("nvarchar(150)");
 
                     b.Property<string>("PasswordHash")
-                        .IsRequired()
                         .HasColumnType("nvarchar(max)");
 
                     b.Property<string>("Position")

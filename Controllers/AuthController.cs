@@ -15,12 +15,14 @@ public class AuthController : ControllerBase
 {
     private readonly AppDbContext _db;
     private readonly TokenService _tokens;
+    private readonly AccountRoles _roles;
     private readonly PasswordHasher<User> _hasher = new();
 
-    public AuthController(AppDbContext db, TokenService tokens)
+    public AuthController(AppDbContext db, TokenService tokens, AccountRoles roles)
     {
         _db = db;
         _tokens = tokens;
+        _roles = roles;
     }
 
     [HttpPost("login")]
@@ -30,6 +32,12 @@ public class AuthController : ControllerBase
             .FirstOrDefaultAsync(u => u.Email == request.Email.Trim());
 
         if (user == null || !user.IsActive)
+        {
+            return Unauthorized("Invalid email or password");
+        }
+
+        // Prevent login if the employee has not created a password yet.
+        if (string.IsNullOrEmpty(user.PasswordHash))
         {
             return Unauthorized("Invalid email or password");
         }
@@ -45,17 +53,14 @@ public class AuthController : ControllerBase
             return Unauthorized("Invalid email or password");
         }
 
-        bool isAdmin = await _db.UsersRoles.AnyAsync(ur =>
-            ur.EmployeeCode == user.EmployeeCode &&
-            ur.Role.RoleName == "Admin"
-        );
-
-        string role = isAdmin ? "Admin" : "Employee";
+        var role = await _roles.GetActiveRoleAsync(user.Id);
+        if (role == null)
+            return Unauthorized("Invalid email or password");
 
         return Ok(new LoginResponseDto
         {
             Token = _tokens.CreateToken(user, role),
-            User = await ToDtoAsync(user)
+            User = await ToDtoAsync(user, role)
         });
     }
 
@@ -77,15 +82,12 @@ public class AuthController : ControllerBase
             return Unauthorized();
         }
 
-        return Ok(await ToDtoAsync(user));
+        var role = await _roles.GetActiveRoleAsync(user.Id);
+        return role == null ? Unauthorized() : Ok(await ToDtoAsync(user, role));
     }
 
-    private async Task<UserDto> ToDtoAsync(User user)
+    private async Task<UserDto> ToDtoAsync(User user, string role)
     {
-        bool isAdmin = await _db.UsersRoles.AnyAsync(ur =>
-            ur.EmployeeCode == user.EmployeeCode &&
-            ur.Role.RoleName == "Admin"
-        );
 
         bool isManager = await _db.Users.AnyAsync(u =>
             u.ManagerCode == user.EmployeeCode &&
@@ -110,7 +112,7 @@ public class AuthController : ControllerBase
             IsActive = user.IsActive,
             IsManager = isManager,
 
-            Role = isAdmin ? "Admin" : "Employee"
+            Role = role
         };
     }
 }
