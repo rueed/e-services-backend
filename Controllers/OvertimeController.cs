@@ -39,7 +39,11 @@ public class OvertimeController : ControllerBase
             return id;
         }
     }
-
+    /*This method returns true when : 
+    *The employee exists.
+    *The employee is active.
+    *There is no permission record explicitly denying them access to Overtime
+    */
     private async Task<bool> CanUseOvertimeAsync(int employeeId)
     {
         return await _db.Users.AnyAsync(user =>
@@ -55,7 +59,7 @@ public class OvertimeController : ControllerBase
     {
         if (CurrentUserId is not int employeeId) return Unauthorized();
         if (!await CanUseOvertimeAsync(employeeId)) return Forbid();
-
+        //employee object containing : Id , FullName , Department 
         var employee = await _service
             .GetEmployeeInformationAsync(employeeId);
 

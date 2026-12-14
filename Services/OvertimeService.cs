@@ -128,7 +128,7 @@ private async Task ValidateOvertimeRequestAsync(
     }
 
     DateTime overtimeEnd = request.EndDate.ToDateTime(request.EndTime);
-    DateTime currentTime = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, OvertimeTimeZone);
+    DateTime currentTime = TimeZoneInfo.(DateTime.UtcNow, OvertimeTimeZone);
     if (overtimeEnd > currentTime)
     {
         throw new BusinessException(
@@ -202,9 +202,12 @@ public async Task<int> SubmitOvertimeRequestAsync(
     await ValidateOvertimeRequestAsync(employeeId, request);
 
     // Lock the employee row until the overlap check and insert both finish.
-    await using var transaction = await _db.Database.BeginTransactionAsync();
+    await using var transaction = await _db.Database.BeginTransactionAsync();//begin an trannsaction settion
     await _db.Database.ExecuteSqlInterpolatedAsync(
         $"SELECT Id FROM dbo.Users WITH (UPDLOCK, HOLDLOCK) WHERE Id = {employeeId}");
+        /*UPDLOCK : Requests an update lock on the matching database record.
+            HOLDLOCK : Applies serializable locking semantics to this table reference, keeping the relevant locks until the transaction finishes.*/
+
 
     await ValidateExistingRequestsAsync(employeeId, request);
 
@@ -321,12 +324,13 @@ public Task<int> RejectOvertimeRequestsAsync(
         compensationType: null,
         rejectionReason: reason);
 }
+
 private async Task<int> ReviewOvertimeRequestsAsync(
     int managerId,
     IReadOnlyCollection<int>? requestIds,
-    string status,
+    string status,//Approve or reject 
     string? compensationType,
-    string? rejectionReason)
+    string? rejectionReason)// for rejection cases
 {
     if (requestIds == null || requestIds.Count == 0)
     {
