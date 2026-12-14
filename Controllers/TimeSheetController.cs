@@ -395,7 +395,7 @@ private int CurrentUserId
         // Project Manager Side - Add Project
         // =====================================================
 
-        [NonAction]
+        [Authorize(Policy = "ProjectManager")]
         [HttpPost("projectmanager/projects")]
         public async Task<IActionResult> AddProject(
             CreateProjectRequest request)
@@ -414,12 +414,14 @@ private int CurrentUserId
                 project.Name,
                 project.Description,
                 project.TotalHours,
-                project.IsActive
+                project.IsActive,
+                project.StartDate,
+                project.EndDate
             });
         }
 
 
-        [NonAction]
+        [Authorize(Policy = "ProjectManager")]
         [HttpDelete("projectmanager/projects/{projectId:int}")]
         public async Task<IActionResult> DeleteProject(int projectId)
         {
@@ -439,42 +441,66 @@ private int CurrentUserId
             }
         }
 
-        [NonAction]
+        [Authorize(Policy = "ProjectManager")]
         [HttpGet("projectmanager/projects")]
         public async Task<IActionResult> GetProjects()
         {
-            return Ok(await _service.GetProjects());
+            return Ok(await _service.GetProjects(CurrentUserId));
         }
 
 
-        [NonAction]
+        [Authorize(Policy = "ProjectManager")]
         [HttpGet("projectmanager/managers")]
         public async Task<IActionResult> GetManagers()
         {
-            return Ok(await _service.GetManagers());
+            return Ok(await _service.GetManagers(CurrentUserId));
         }
 
 
-        [NonAction]
+        [Authorize(Policy = "ProjectManager")]
         [HttpGet("projectmanager/projects/{projectId}/managers")]
         public async Task<IActionResult> GetAssignedManagers(
             int projectId)
         {
-            return Ok(await _service.GetAssignedManagers(projectId));
+            try
+            {
+                return Ok(await _service.GetAssignedManagers(projectId, CurrentUserId));
+            }
+            catch (KeyNotFoundException)
+            {
+                return NotFound(new { message = "Project not found." });
+            }
         }
 
-
-        [NonAction]
+        [Authorize(Policy = "ProjectManager")]
         [HttpPost("projectmanager/projects/{projectId}/assign")]
         public async Task<IActionResult> AssignProject(
             int projectId, AssignProjectRequest request)
         {
-            await _service.AssignProject(
-                projectId,
-                request.ManagerIds,
-                CurrentUserId);
+            try
+            {
+                await _service.AssignProject(projectId, request.ManagerIds, CurrentUserId);
+                return NoContent();
+            }
+            catch (KeyNotFoundException)
+            {
+                return NotFound(new { message = "Project not found." });
+            }
+        }
 
-            return NoContent();
+        [Authorize(Policy = "ProjectManager")]
+        [HttpDelete("projectmanager/projects/{projectId:int}/managers/{managerId:int}")]
+        public async Task<IActionResult> RemoveManagerAssignment(int projectId, int managerId)
+        {
+            try
+            {
+                await _service.RemoveManagerAssignment(projectId, managerId, CurrentUserId);
+                return NoContent();
+            }
+            catch (KeyNotFoundException)
+            {
+                return NotFound(new { message = "Project not found." });
+            }
         }
     }
 }

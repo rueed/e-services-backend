@@ -58,11 +58,16 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
     });
 
 builder.Services.AddScoped<IAuthorizationHandler, PerformanceApi.Authorization.ManagerHandler>();
+builder.Services.AddScoped<IAuthorizationHandler, PerformanceApi.Authorization.ProjectManagerHandler>();
 builder.Services.AddAuthorization(options =>
 {
     options.AddPolicy("Manager", policy =>
         policy.RequireAuthenticatedUser()
               .AddRequirements(new PerformanceApi.Authorization.ManagerRequirement()));
+
+    options.AddPolicy("ProjectManager", policy =>
+        policy.RequireAuthenticatedUser()
+              .AddRequirements(new PerformanceApi.Authorization.ProjectManagerRequirement()));
 });
 builder.Services.AddOpenApi();
 

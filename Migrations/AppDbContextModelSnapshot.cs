@@ -249,6 +249,10 @@ namespace PerformanceApi.Migrations
                         .HasMaxLength(150)
                         .HasColumnType("nvarchar(150)");
 
+                    b.Property<string>("ProjectManagerCode")
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
                     b.HasKey("Id");
 
                     b.HasIndex("DepartmentId");
@@ -257,6 +261,8 @@ namespace PerformanceApi.Migrations
                         .IsUnique();
 
                     b.HasIndex("ManagerCode");
+
+                    b.HasIndex("ProjectManagerCode");
 
                     b.ToTable("Users");
                 });
@@ -499,6 +505,12 @@ namespace PerformanceApi.Migrations
                     b.HasOne("PerformanceApi.Models.User", null)
                         .WithMany()
                         .HasForeignKey("ManagerCode")
+                        .HasPrincipalKey("EmployeeCode")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("PerformanceApi.Models.User", null)
+                        .WithMany()
+                        .HasForeignKey("ProjectManagerCode")
                         .HasPrincipalKey("EmployeeCode")
                         .OnDelete(DeleteBehavior.Restrict);
 

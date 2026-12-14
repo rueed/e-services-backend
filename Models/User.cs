@@ -1,4 +1,4 @@
-﻿namespace PerformanceApi.Models;
+namespace PerformanceApi.Models;
 
 public class User
 {
@@ -24,6 +24,7 @@ public class User
 
     // Manager Information
     public string? ManagerCode { get; set; }
+    public string? ProjectManagerCode { get; set; }
     public string? ManagerName { get; set; }
     public string? ManagerEmail { get; set; }
 

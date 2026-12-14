@@ -1,4 +1,4 @@
-﻿using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -45,17 +45,12 @@ public class AuthController : ControllerBase
             return Unauthorized("Invalid email or password");
         }
 
-        bool isAdmin = await _db.UsersRoles.AnyAsync(ur =>
-            ur.EmployeeCode == user.EmployeeCode &&
-            ur.Role.RoleName == "Admin"
-        );
-
-        string role = isAdmin ? "Admin" : "Employee";
+        var userInfo = await ToDtoAsync(user);
 
         return Ok(new LoginResponseDto
         {
-            Token = _tokens.CreateToken(user, role),
-            User = await ToDtoAsync(user)
+            Token = _tokens.CreateToken(user, userInfo.Role, userInfo.IsManager, userInfo.IsProjectManager),
+            User = userInfo
         });
     }
 
@@ -82,15 +77,17 @@ public class AuthController : ControllerBase
 
     private async Task<UserDto> ToDtoAsync(User user)
     {
-        bool isAdmin = await _db.UsersRoles.AnyAsync(ur =>
-            ur.EmployeeCode == user.EmployeeCode &&
-            ur.Role.RoleName == "Admin"
-        );
+        bool isAdmin = await _db.UsersRoles.AnyAsync(assignment =>
+            assignment.EmployeeCode == user.EmployeeCode &&
+            assignment.Role != null && assignment.Role.RoleName == "Admin");
 
         bool isManager = await _db.Users.AnyAsync(u =>
             u.ManagerCode == user.EmployeeCode &&
             u.IsActive
         );
+
+        bool isProjectManager = user.IsActive && await _db.Users.AnyAsync(u =>
+            u.Id != user.Id && u.ProjectManagerCode == user.EmployeeCode && u.IsActive);
 
         return new UserDto
         {
@@ -104,11 +101,13 @@ public class AuthController : ControllerBase
             DepartmentId = user.DepartmentId,
 
             ManagerCode = user.ManagerCode,
+            ProjectManagerCode = user.ProjectManagerCode,
             ManagerName = user.ManagerName,
             ManagerEmail = user.ManagerEmail,
 
             IsActive = user.IsActive,
             IsManager = isManager,
+            IsProjectManager = isProjectManager,
 
             Role = isAdmin ? "Admin" : "Employee"
         };
