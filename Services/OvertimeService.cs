@@ -128,7 +128,7 @@ private async Task ValidateOvertimeRequestAsync(
     }
 
     DateTime overtimeEnd = request.EndDate.ToDateTime(request.EndTime);
-    DateTime currentTime = TimeZoneInfo.(DateTime.UtcNow, OvertimeTimeZone);
+    DateTime currentTime = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, OvertimeTimeZone);
     if (overtimeEnd > currentTime)
     {
         throw new BusinessException(
@@ -180,19 +180,23 @@ private async Task ValidateExistingRequestsAsync(
     int employeeId,
     SaveOvertimeRequestDto request)
 {
-    bool hasExistingRequest = await _db.OvertimeRequests
-        .AnyAsync(submittedRequest =>
-            submittedRequest.EmployeeId == employeeId &&
-            submittedRequest.Status != "Rejected" &&
-            submittedRequest.StartDate <= request.EndDate &&
-            submittedRequest.EndDate >= request.StartDate
-        );
+    bool hasOverlap = await _db.OvertimeRequests.AnyAsync(existing =>
+        existing.EmployeeId == employeeId &&
+        existing.Status != "Rejected" &&
 
-    if (hasExistingRequest)
+        // Check overlapping dates.
+        existing.StartDate <= request.EndDate &&
+        existing.EndDate >= request.StartDate &&
+
+        // Check overlapping times.
+        existing.StartTime < request.EndTime &&
+        existing.EndTime > request.StartTime
+    );
+
+    if (hasOverlap)
     {
         throw new BusinessException(
-            "You already have an overtime request covering these dates."
-        );
+            "An overtime request already exists for the selected date and time period.");
     }
 }
 public async Task<int> SubmitOvertimeRequestAsync(
@@ -292,12 +296,8 @@ public Task<int> ApproveOvertimeRequestsAsync(
         throw new BusinessException("Select Paid or TimeOff as the compensation type.");
     }
 
-    return ReviewOvertimeRequestsAsync(
-        managerId,
-        requestIds,
-        status: "Approved",
-        compensationType: compensationType,
-        rejectionReason: null);
+    return ReviewOvertimeRequestsAsync(managerId, requestIds?.Distinct()
+        .Select(id => new OvertimeDecisionDto(id, compensationType, null)).ToArray());
 }
 
 public Task<int> RejectOvertimeRequestsAsync(
@@ -310,75 +310,94 @@ public Task<int> RejectOvertimeRequestsAsync(
         throw new BusinessException("Please provide a reason for rejection.");
     }
 
-    var reason = rejectionReason.Trim();
-
-    if (reason.Length > 500)
+    if (rejectionReason.Trim().Length > 500)
     {
         throw new BusinessException("The rejection reason cannot exceed 500 characters.");
     }
 
-    return ReviewOvertimeRequestsAsync(
-        managerId,
-        requestIds,
-        status: "Rejected",
-        compensationType: null,
-        rejectionReason: reason);
+    return ReviewOvertimeRequestsAsync(managerId, requestIds?.Distinct()
+        .Select(id => new OvertimeDecisionDto(id, "Reject", rejectionReason)).ToArray());
 }
 
-private async Task<int> ReviewOvertimeRequestsAsync(
+public async Task<int> ReviewOvertimeRequestsAsync(
     int managerId,
-    IReadOnlyCollection<int>? requestIds,
-    string status,//Approve or reject 
-    string? compensationType,
-    string? rejectionReason)// for rejection cases
+    IReadOnlyCollection<OvertimeDecisionDto?>? decisions)
 {
-    if (requestIds == null || requestIds.Count == 0)
+    if (decisions == null || decisions.Count == 0)
     {
         throw new BusinessException("Please select at least one overtime request.");
     }
 
-    var ids = requestIds.Distinct().ToArray();
-
-    if (ids.Any(id => id <= 0))
+    var decisionsById = new Dictionary<int, OvertimeDecisionDto>();
+    foreach (var decision in decisions)
     {
-        throw new BusinessException("Invalid overtime request ID.");
+        if (decision == null || decision.RequestId <= 0)
+        {
+            throw new BusinessException("Invalid overtime request ID.");
+        }
+
+        if (!decisionsById.TryAdd(decision.RequestId, decision))
+        {
+            throw new BusinessException("Each overtime request can only have one decision.");
+        }
+
+        if (decision.Action is not ("Paid" or "TimeOff" or "Reject"))
+        {
+            throw new BusinessException("Select Paid, Time Off or Reject for each request.");
+        }
+
+        if (decision.Action == "Reject")
+        {
+            if (string.IsNullOrWhiteSpace(decision.RejectionReason))
+            {
+                throw new BusinessException("Please provide a reason for rejection.");
+            }
+
+            if (decision.RejectionReason.Trim().Length > 500)
+            {
+                throw new BusinessException("The rejection reason cannot exceed 500 characters.");
+            }
+        }
+        else if (!string.IsNullOrWhiteSpace(decision.RejectionReason))
+        {
+            throw new BusinessException("Approved requests cannot include a rejection reason.");
+        }
     }
 
+    // Check the whole batch and save it in one transaction.
     await using var transaction = await _db.Database.BeginTransactionAsync(
         System.Data.IsolationLevel.Serializable);
 
     var employeeIds = await _employeeDirectory.GetTeamEmployeeIds(managerId);
+    var requestIds = decisionsById.Keys.ToArray();
+    var requests = await _db.OvertimeRequests
+        .Where(request => requestIds.Contains(request.Id) && employeeIds.Contains(request.EmployeeId))
+        .ToListAsync();
 
-    var query = _db.OvertimeRequests
-        .Where(request =>
-            ids.Contains(request.Id) &&
-            employeeIds.Contains(request.EmployeeId));
-
-    DateTime? reviewedAt = DateTime.UtcNow;
-
-    // Update all selected requests.
-    var updatedCount = await query
-        .Where(request => request.Status == "Submitted")
-        .ExecuteUpdateAsync(setters => setters
-            .SetProperty(request => request.Status, status)
-            .SetProperty(request => request.ReviewedBy, (int?)managerId)
-            .SetProperty(request => request.ReviewedAt, reviewedAt)
-            .SetProperty(request => request.CompensationType, compensationType)
-            .SetProperty(request => request.RejectionReason, rejectionReason));
-
-    if (updatedCount != ids.Length)
+    if (requests.Count != requestIds.Length)
     {
-        if (await query.CountAsync() != ids.Length)
-        {
-            throw new UnauthorizedAccessException(
-                "One or more selected requests are unavailable to you.");
-        }
-
-        throw new BusinessException(
-            "Only submitted overtime requests can be reviewed.");
+        throw new UnauthorizedAccessException("One or more selected requests are unavailable to you.");
     }
 
-    await transaction.CommitAsync();
+    if (requests.Any(request => request.Status != "Submitted"))
+    {
+        throw new BusinessException("Only submitted overtime requests can be reviewed.");
+    }
 
-    return updatedCount;
-}}
+    var reviewedAt = DateTime.UtcNow;
+    foreach (var request in requests)
+    {
+        var decision = decisionsById[request.Id];
+        bool rejected = decision.Action == "Reject";
+        request.Status = rejected ? "Rejected" : "Approved";
+        request.CompensationType = rejected ? null : decision.Action;
+        request.RejectionReason = rejected ? decision.RejectionReason!.Trim() : null;
+        request.ReviewedBy = managerId;
+        request.ReviewedAt = reviewedAt;
+    }
+
+    await _db.SaveChangesAsync();
+    await transaction.CommitAsync();
+    return requests.Count;
+}
+}

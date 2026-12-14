@@ -107,6 +107,24 @@ public class OvertimeController : ControllerBase
         return Ok(await _service.GetManagerRequestsAsync(managerId));
     }
 
+    [HttpPost("manager/review")]
+    [Authorize(Policy = "Manager")]
+    public async Task<IActionResult> ReviewOvertimeRequests(
+        [FromBody] ReviewOvertimeRequestsDto request)
+    {
+        if (CurrentUserId is not int managerId) return Unauthorized();
+
+        try
+        {
+            var updatedCount = await _service.ReviewOvertimeRequestsAsync(managerId, request.Decisions);
+            return Ok(new { updatedCount, message = "Overtime decisions submitted successfully." });
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
     [HttpPost("manager/approve")]
     [Authorize(Policy = "Manager")]
     public async Task<IActionResult> ApproveOvertimeRequests(

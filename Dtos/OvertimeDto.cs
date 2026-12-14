@@ -55,3 +55,7 @@ public record RejectOvertimeRequestsDto(
     IReadOnlyCollection<int>? RequestIds,
     string? RejectionReason
 );
+
+public record ReviewOvertimeRequestsDto(IReadOnlyCollection<OvertimeDecisionDto?>? Decisions);
+
+public record OvertimeDecisionDto(int RequestId, string? Action, string? RejectionReason);

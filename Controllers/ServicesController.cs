@@ -1,4 +1,4 @@
-﻿using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using PerformanceApi.Data;
@@ -38,6 +38,9 @@ public class ServicesController : ControllerBase
         bool isManager = await _db.Users.AnyAsync(u =>
             u.ManagerCode == user.EmployeeCode && u.IsActive);
 
+        bool isProjectManager = await _db.Users.AnyAsync(u =>
+            u.ProjectManagerCode == user.EmployeeCode && u.IsActive);
+
         var services = new List<object>();
 
         bool canSubmitPerformance = !excludedServices.Contains("Performance");
@@ -54,7 +57,7 @@ public class ServicesController : ControllerBase
 
         bool canSubmitTimesheet = !excludedServices.Contains("Timesheet");
 
-        if (canSubmitTimesheet || isManager)
+        if (canSubmitTimesheet || isManager || isProjectManager)
         {
             services.Add(new
             {
@@ -65,7 +68,7 @@ public class ServicesController : ControllerBase
         }
         bool canSubmitOvertime = !excludedServices.Contains("Overtime");
 
-if (canSubmitOvertime || isManager)
+if (canSubmitOvertime || isManager || isProjectManager)
 {
     services.Add(new
     {

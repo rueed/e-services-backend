@@ -1,4 +1,4 @@
-﻿using System.Security.Claims;
+using System.Security.Claims;
 using System.Text;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
@@ -15,7 +15,7 @@ public class TokenService
         _config = config;
     }
 
-    public string CreateToken(User user, string role)
+    public string CreateToken(User user, string role, bool isManager, bool isProjectManager)
     {
         var key = new SymmetricSecurityKey(
             Encoding.UTF8.GetBytes(_config["Jwt:Key"]!));
@@ -26,6 +26,8 @@ public class TokenService
             {
                 new Claim("userId", user.Id.ToString()),
                 new Claim("role", role),
+                new Claim("isManager", isManager ? "true" : "false", ClaimValueTypes.Boolean),
+                new Claim("isProjectManager", isProjectManager ? "true" : "false", ClaimValueTypes.Boolean),
                 new Claim("departmentId", user.DepartmentId.ToString())
             }),
 

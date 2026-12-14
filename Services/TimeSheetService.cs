@@ -624,23 +624,42 @@ namespace TimeSheetSystem.Services
         .ToListAsync();
 }
 
-        public async Task<List<ManagerDto>> GetManagers()
+        public async Task<List<ManagerDto>> GetManagers(int projectManagerId)
         {
+            var projectManagerCode = await _db.Users
+                .Where(user => user.Id == projectManagerId && user.IsActive)
+                .Select(user => user.EmployeeCode)
+                .SingleOrDefaultAsync();
+
+            if (projectManagerCode == null)
+                return new List<ManagerDto>();
+
+            // Engineering managers must report to this Project Manager and have active direct reports.
             return await _db.Users
-                .Where(u => u.IsActive &&
-                    _db.Users.Any(e =>
-                        e.ManagerCode == u.EmployeeCode &&
-                        e.IsActive &&
-                        e.Id != u.Id))
-                .Select(u => new ManagerDto(u.Id, u.FullName))
+                .Where(user => user.IsActive && user.ProjectManagerCode == projectManagerCode &&
+                    user.Department!.Name == "Engineering" &&
+                    _db.Users.Any(report => report.ManagerCode == user.EmployeeCode &&
+                        report.IsActive && report.Id != user.Id))
+                .OrderBy(user => user.FullName)
+                .Select(user => new ManagerDto(user.Id, user.FullName))
                 .ToListAsync();
         }
-        public async Task<List<int>> GetAssignedManagers(int ProjectId)
+
+        private IQueryable<Project> OwnedActiveProjects(int projectManagerId) =>
+            _db.Projects.Where(project => project.CreatedBy == projectManagerId && project.IsActive);
+
+        private async Task EnsureOwnedActiveProject(int projectId, int projectManagerId)
         {
+            if (!await OwnedActiveProjects(projectManagerId).AnyAsync(project => project.Id == projectId))
+                throw new KeyNotFoundException("Project not found.");
+        }
+
+        public async Task<List<int>> GetAssignedManagers(int projectId, int projectManagerId)
+        {
+            await EnsureOwnedActiveProject(projectId, projectManagerId);
             return await _db.ProjectManagerAssignments
-                .AsNoTracking()
-                .Where(a => a.ProjectId == ProjectId && a.Project.IsActive)
-                .Select(a => a.ManagerId)
+                .Where(assignment => assignment.ProjectId == projectId)
+                .Select(assignment => assignment.ManagerId)
                 .ToListAsync();
         }
         public async Task<List<ProjectListItem>> GetMyProjects(int ManagerId)
@@ -712,11 +731,10 @@ namespace TimeSheetSystem.Services
             await transaction.CommitAsync();
         }
 
-        public async Task<List<ProjectListItem>> GetProjects()
+        public async Task<List<ProjectListItem>> GetProjects(int projectManagerId)
         {
-            return await _db.Projects
+            return await OwnedActiveProjects(projectManagerId)
                 .AsNoTracking()
-                .Where(p => p.IsActive)
                 .OrderByDescending(p => p.CreatedAt)
                 .Select(p => new ProjectListItem(
                     p.Id,
@@ -734,19 +752,15 @@ namespace TimeSheetSystem.Services
         {
             await using var transaction = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
 
-            bool projectIsActive = await _db.Projects
-                .AnyAsync(p => p.Id == ProjectId && p.IsActive);
-
-            if (!projectIsActive)
-                throw new BusinessException("Project not found or inactive.");
+            await EnsureOwnedActiveProject(ProjectId, ProjectManagerId);
 
             if (ManagerIds == null || ManagerIds.Count == 0)
-                throw new InvalidOperationException("Select at least one manager.");
+                throw new BusinessException("Select at least one manager.");
 
-            var managers = await GetManagers();
+            var managers = await GetManagers(ProjectManagerId);
 
             if (ManagerIds.Any(id => !managers.Any(m => m.Id == id)))
-                throw new InvalidOperationException("Invalid manager selected.");
+                throw new BusinessException("You can only assign projects to managers who report to you.");
 
             // Find managers already assigned to this project
 
@@ -770,6 +784,18 @@ namespace TimeSheetSystem.Services
             }
 
             await _db.SaveChangesAsync();
+            await transaction.CommitAsync();
+        }
+
+        public async Task RemoveManagerAssignment(int projectId, int managerId, int projectManagerId)
+        {
+            await using var transaction = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+            await EnsureOwnedActiveProject(projectId, projectManagerId);
+
+            await _db.ProjectManagerAssignments
+                .Where(assignment => assignment.ProjectId == projectId && assignment.ManagerId == managerId)
+                .ExecuteDeleteAsync();
+
             await transaction.CommitAsync();
         }
     }

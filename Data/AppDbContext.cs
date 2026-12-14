@@ -144,6 +144,7 @@ modelBuilder.Entity<OvertimeRequest>()
             entity.Property(u => u.PasswordHash).IsRequired();
 
             entity.Property(u => u.ManagerCode).HasMaxLength(50);
+            entity.Property(u => u.ProjectManagerCode).HasMaxLength(50);
             entity.Property(u => u.ManagerName).HasMaxLength(150);
             entity.Property(u => u.ManagerEmail).HasMaxLength(200);
 
@@ -155,6 +156,12 @@ modelBuilder.Entity<OvertimeRequest>()
             entity.HasOne<User>()
                   .WithMany()
                   .HasForeignKey(u => u.ManagerCode)
+                  .HasPrincipalKey(u => u.EmployeeCode)
+                  .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne<User>()
+                  .WithMany()
+                  .HasForeignKey(u => u.ProjectManagerCode)
                   .HasPrincipalKey(u => u.EmployeeCode)
                   .OnDelete(DeleteBehavior.Restrict);
         });
