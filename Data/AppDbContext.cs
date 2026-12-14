@@ -15,6 +15,7 @@ public class AppDbContext : DbContext
     // Ruaa: Objectives and Evaluations
     public DbSet<Objective> Objectives { get; set; }
     public DbSet<Evaluation> Evaluations { get; set; }
+    public DbSet<HistoryEntry> HistoryEntries { get; set; }
 
     // Jana: Users, Departments, Roles, Permissions
     public DbSet<User> Users => Set<User>();

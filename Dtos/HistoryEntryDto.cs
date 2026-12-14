@@ -1,0 +1,12 @@
+﻿namespace PerformanceApi.Dtos;
+
+public class HistoryEntryDto
+{
+    public int Id { get; set; }
+    public DateTime CreatedAt { get; set; }
+    public string Action { get; set; } = string.Empty;
+    public string? ObjectiveTitle { get; set; }
+    public string ActorName { get; set; } = string.Empty;
+    public bool ActorIsSelf { get; set; }
+    public string? Note { get; set; }
+}

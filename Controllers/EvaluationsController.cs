@@ -128,6 +128,20 @@ public class EvaluationsController : ControllerBase
             return BadRequest(new { title = "Only approved objectives can be evaluated" });
 
         objective.SelfRating = dto.Rating;
+        objective.SelfRating = dto.Rating;
+        objective.EvaluationStatus = EvaluationStatus.PendingManagerReview; 
+
+        await _context.SaveChangesAsync();
+        _context.HistoryEntries.Add(new HistoryEntry
+        {
+            UserId = userId,
+            ObjectiveId = objective.Id,
+            ObjectiveTitle = objective.Title,
+            Action = HistoryAction.SelfRated,
+            ActorUserId = userId,
+            Note = $"Rated {dto.Rating}/5",
+            CreatedAt = DateTime.UtcNow,
+        });
         await _context.SaveChangesAsync();
 
         return Ok(objective);
@@ -168,20 +182,117 @@ public class EvaluationsController : ControllerBase
         if (objective.SelfRating == null)
             return BadRequest(new { title = "The employee has not rated this objective yet" });
 
+        if (objective.EvaluationStatus != EvaluationStatus.PendingManagerReview)
+            return BadRequest(new { title = "This objective is not waiting for your review right now" });
+
         if (dto.Rating.HasValue)
         {
             if (dto.Rating < 1 || dto.Rating > 5)
                 return BadRequest(new { title = "Rating must be between 1 and 5" });
 
+            if (string.IsNullOrWhiteSpace(dto.Comment))
+                return BadRequest(new { title = "Please write a comment explaining the re-evaluation" });
+
             objective.ManagerRating = dto.Rating.Value;
             objective.ManagerAccepted = false;
+            objective.ManagerComment = dto.Comment.Trim();
+            objective.EvaluationStatus = EvaluationStatus.AwaitingEmployeeResponse;
+
+            _context.HistoryEntries.Add(new HistoryEntry
+            {
+                UserId = objective.UserId,
+                ObjectiveId = objective.Id,
+                ObjectiveTitle = objective.Title,
+                Action = HistoryAction.ManagerReEvaluated,
+                ActorUserId = managerId,
+                Note = dto.Comment.Trim(),
+                CreatedAt = DateTime.UtcNow,
+            });
         }
         else
         {
             objective.ManagerRating = objective.SelfRating;
             objective.ManagerAccepted = true;
-        }
+            objective.EvaluationStatus = EvaluationStatus.Resolved;
 
+            _context.HistoryEntries.Add(new HistoryEntry
+            {
+                UserId = objective.UserId,
+                ObjectiveId = objective.Id,
+                ObjectiveTitle = objective.Title,
+                Action = HistoryAction.ManagerApproved,
+                ActorUserId = managerId,
+                CreatedAt = DateTime.UtcNow,
+            });
+        }
+        await _context.SaveChangesAsync();
+
+        return Ok(objective);
+    }
+    [HttpPut("objectives/{id:int}/signoff")]
+    public async Task<IActionResult> SignOffObjectiveRating(int id)
+    {
+        var userId = GetUserIdFromContext();
+
+        var objective = await _context.Objectives
+            .FirstOrDefaultAsync(o => o.Id == id && o.UserId == userId);
+
+        if (objective == null)
+            return NotFound(new { title = "Objective not found" });
+
+        if (objective.EvaluationStatus != EvaluationStatus.AwaitingEmployeeResponse)
+            return BadRequest(new { title = "There is nothing to sign off on right now" });
+
+        objective.EvaluationStatus = EvaluationStatus.Resolved;
+        await _context.SaveChangesAsync();
+        objective.EvaluationStatus = EvaluationStatus.Resolved;
+
+        _context.HistoryEntries.Add(new HistoryEntry
+        {
+            UserId = userId,
+            ObjectiveId = objective.Id,
+            ObjectiveTitle = objective.Title,
+            Action = HistoryAction.EmployeeSignedOff,
+            ActorUserId = userId,
+            CreatedAt = DateTime.UtcNow,
+        });
+        await _context.SaveChangesAsync();
+        return Ok(objective);
+    }
+
+    [HttpPut("objectives/{id:int}/request-review")]
+    public async Task<IActionResult> RequestReviewOnObjectiveRating(int id, EmployeeReviewRequestDto dto)
+    {
+        var userId = GetUserIdFromContext();
+
+        if (string.IsNullOrWhiteSpace(dto.Message))
+            return BadRequest(new { title = "Please write a message explaining what you'd like reviewed" });
+
+        var objective = await _context.Objectives
+            .FirstOrDefaultAsync(o => o.Id == id && o.UserId == userId);
+
+        if (objective == null)
+            return NotFound(new { title = "Objective not found" });
+
+        if (objective.EvaluationStatus != EvaluationStatus.AwaitingEmployeeResponse)
+            return BadRequest(new { title = "There is nothing to ask for review on right now" });
+
+        objective.EmployeeReviewMessage = dto.Message.Trim();
+        objective.EvaluationStatus = EvaluationStatus.PendingManagerReview;
+        await _context.SaveChangesAsync();
+        objective.EmployeeReviewMessage = dto.Message.Trim();
+        objective.EvaluationStatus = EvaluationStatus.PendingManagerReview;
+
+        _context.HistoryEntries.Add(new HistoryEntry
+        {
+            UserId = userId,
+            ObjectiveId = objective.Id,
+            ObjectiveTitle = objective.Title,
+            Action = HistoryAction.EmployeeRequestedReview,
+            ActorUserId = userId,
+            Note = dto.Message.Trim(),
+            CreatedAt = DateTime.UtcNow,
+        });
         await _context.SaveChangesAsync();
 
         return Ok(objective);

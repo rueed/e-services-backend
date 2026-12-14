@@ -41,7 +41,20 @@ public class ObjectivesController : ControllerBase
             UpdatedAt = DateTime.UtcNow
         };
         _context.Objectives.Add(objective);
+        
         await _context.SaveChangesAsync();
+        
+        _context.HistoryEntries.Add(new HistoryEntry
+        {
+            UserId = userId,
+            ObjectiveId = objective.Id,
+            ObjectiveTitle = objective.Title,
+            Action = HistoryAction.Created,
+            ActorUserId = userId,
+            CreatedAt = DateTime.UtcNow,
+        });
+        await _context.SaveChangesAsync();
+
 
         return Ok(objective);
     }
@@ -105,6 +118,16 @@ public class ObjectivesController : ControllerBase
             objective.Status = ObjectiveStatus.PendingApproval;
             objective.RejectionReason = null;
             objective.UpdatedAt = DateTime.UtcNow;
+
+            _context.HistoryEntries.Add(new HistoryEntry
+            {
+                UserId = userId,
+                ObjectiveId = objective.Id,
+                ObjectiveTitle = objective.Title,
+                Action = HistoryAction.Submitted,
+                ActorUserId = userId,
+                CreatedAt = DateTime.UtcNow,
+            });
         }
 
         await _context.SaveChangesAsync();
@@ -128,6 +151,16 @@ public class ObjectivesController : ControllerBase
             objective.Status = ObjectiveStatus.PendingApproval;
             objective.RejectionReason = null;
             objective.UpdatedAt = DateTime.UtcNow;
+
+            _context.HistoryEntries.Add(new HistoryEntry
+            {
+                UserId = userId,
+                ObjectiveId = objective.Id,
+                ObjectiveTitle = objective.Title,
+                Action = HistoryAction.Submitted,
+                ActorUserId = userId,
+                CreatedAt = DateTime.UtcNow,
+            });
         }
 
         await _context.SaveChangesAsync();
@@ -174,6 +207,16 @@ public class ObjectivesController : ControllerBase
             objective.RejectionReason = null;
             objective.ReviewedByUserId = managerId;
             objective.UpdatedAt = DateTime.UtcNow;
+
+            _context.HistoryEntries.Add(new HistoryEntry
+            {
+                UserId = userId,
+                ObjectiveId = objective.Id,
+                ObjectiveTitle = objective.Title,
+                Action = HistoryAction.Approved,
+                ActorUserId = managerId,
+                CreatedAt = DateTime.UtcNow,
+            });
         }
 
         await _context.SaveChangesAsync();
@@ -204,6 +247,17 @@ public class ObjectivesController : ControllerBase
             objective.RejectionReason = dto.Reason.Trim();
             objective.ReviewedByUserId = managerId;
             objective.UpdatedAt = DateTime.UtcNow;
+
+            _context.HistoryEntries.Add(new HistoryEntry
+            {
+                UserId = userId,
+                ObjectiveId = objective.Id,
+                ObjectiveTitle = objective.Title,
+                Action = HistoryAction.Rejected,
+                ActorUserId = managerId,
+                Note = dto.Reason.Trim(),
+                CreatedAt = DateTime.UtcNow,
+            });
         }
 
         await _context.SaveChangesAsync();

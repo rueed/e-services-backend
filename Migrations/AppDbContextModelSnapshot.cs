@@ -77,6 +77,40 @@ namespace PerformanceApi.Migrations
                     b.ToTable("Evaluations");
                 });
 
+            modelBuilder.Entity("PerformanceApi.Models.HistoryEntry", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<int>("Action")
+                        .HasColumnType("int");
+
+                    b.Property<int>("ActorUserId")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Note")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<int?>("ObjectiveId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("ObjectiveTitle")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<int>("UserId")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("HistoryEntries");
+                });
+
             modelBuilder.Entity("PerformanceApi.Models.Objective", b =>
                 {
                     b.Property<int>("Id")
@@ -92,11 +126,20 @@ namespace PerformanceApi.Migrations
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<string>("EmployeeReviewMessage")
+                        .HasColumnType("nvarchar(max)");
+
                     b.Property<DateTime>("EndDate")
                         .HasColumnType("datetime2");
 
+                    b.Property<int>("EvaluationStatus")
+                        .HasColumnType("int");
+
                     b.Property<bool?>("ManagerAccepted")
                         .HasColumnType("bit");
+
+                    b.Property<string>("ManagerComment")
+                        .HasColumnType("nvarchar(max)");
 
                     b.Property<int?>("ManagerRating")
                         .HasColumnType("int");

@@ -16,5 +16,10 @@ public class Objective //every class in EF is a table in the database
     public DateTime UpdatedAt { get; set; }
     public int? SelfRating { get; set; }      
     public int? ManagerRating { get; set; }    
-    public bool? ManagerAccepted { get; set; } 
+    public bool? ManagerAccepted { get; set; }
+    public string? ManagerComment { get; set; }
+    public string? EmployeeReviewMessage { get; set; }
+
+    public EvaluationStatus EvaluationStatus { get; set; } = EvaluationStatus.NotRated;
+
 }
