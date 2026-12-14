@@ -3,17 +3,22 @@ using PerformanceApi.Data;
 using PerformanceApi.Models;
 using PerformanceApi.Dtos;
 using TimeSheetSystem.Exceptions;
+using TimeSheetSystem.Services;
 
 namespace PerformanceApi.Services;
 
 public class OvertimeService
 {
+    private static readonly TimeZoneInfo OvertimeTimeZone = TimeZoneInfo.FindSystemTimeZoneById("Asia/Amman");
     private readonly AppDbContext _db;
+    private readonly IEmployeeDirectory _employeeDirectory;
 
-    // Constructor dependency injection.
-    public OvertimeService(AppDbContext db)
+    public OvertimeService(
+        AppDbContext db,
+        IEmployeeDirectory employeeDirectory)
     {
         _db = db;
+        _employeeDirectory = employeeDirectory;
     }
 
     public async Task<OvertimeEmployeeDto> GetEmployeeInformationAsync(int employeeId)
@@ -93,10 +98,14 @@ private async Task ValidateOvertimeRequestAsync(
     int employeeId,
     SaveOvertimeRequestDto request)
 {
-    // Validate the project.
-    if (request.ProjectId <= 0)
+    if (request.OvertimeType is not ("Normal" or "Project"))
     {
-        throw new BusinessException("Please select a valid project.");
+        throw new BusinessException("Overtime type must be Normal or Project.");
+    }
+
+    if (request.OvertimeType == "Normal" && request.ProjectId is not null)
+    {
+        throw new BusinessException("Normal overtime cannot specify a project.");
     }
 
     if (request.StartDate == default || request.EndDate == default)
@@ -118,6 +127,15 @@ private async Task ValidateOvertimeRequestAsync(
         );
     }
 
+    DateTime overtimeEnd = request.EndDate.ToDateTime(request.EndTime);
+    DateTime currentTime = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, OvertimeTimeZone);
+    if (overtimeEnd > currentTime)
+    {
+        throw new BusinessException(
+            "You cannot submit an overtime request before the overtime period has ended."
+        );
+    }
+
     int dailyMinutes = CalculateDailyMinutes(
         request.StartTime,
         request.EndTime
@@ -129,13 +147,6 @@ private async Task ValidateOvertimeRequestAsync(
             "Overtime duration must be greater than zero."
         );
     }
-
-    // if (dailyMinutes > 480)
-    // {
-    //     throw new BusinessException(
-    //         "Overtime cannot exceed 8 hours per day."
-    //     );
-    // }
 
     if (string.IsNullOrWhiteSpace(request.Reason))
     {
@@ -151,26 +162,18 @@ private async Task ValidateOvertimeRequestAsync(
         );
     }
 
-    // Check whether the project is assigned to the employee.
-    var projects = await GetAssignedProjectsAsync(employeeId);
-
-    bool isProjectAssigned = false;
-    foreach (var project in projects)
+    if (request.OvertimeType == "Project")
     {
-         if (project.Id == request.ProjectId)
-    {
-        isProjectAssigned = true;
-        break;
-    }
+        if (request.ProjectId is not int projectId || projectId <= 0)
+        {
+            throw new BusinessException("Please select a valid project.");
+        }
 
-    }
-
-
-    if (!isProjectAssigned)
-    {
-        throw new BusinessException(
-            "You are not assigned to the selected project."
-        );
+        var projects = await GetAssignedProjectsAsync(employeeId);
+        if (!projects.Any(project => project.Id == projectId))
+        {
+            throw new BusinessException("You are not assigned to the selected project.");
+        }
     }
 }
 private async Task ValidateExistingRequestsAsync(
@@ -212,6 +215,7 @@ public async Task<int> SubmitOvertimeRequestAsync(
     var overtimeRequest = new OvertimeRequest
     {
         EmployeeId = employeeId,
+        OvertimeType = request.OvertimeType,
         ProjectId = request.ProjectId,
         StartDate = request.StartDate,
         EndDate = request.EndDate,
@@ -234,5 +238,143 @@ public async Task<int> SubmitOvertimeRequestAsync(
     return overtimeRequest.Id;
 }
 
+//================= manager side =============
+public async Task<List<OvertimeRequestDto>> GetManagerRequestsAsync(int managerId)
+{
+    var employeeIds = await _employeeDirectory.GetTeamEmployeeIds(managerId);
 
+    return await _db.OvertimeRequests
+        .Where(request => employeeIds.Contains(request.EmployeeId))
+        .Join(
+            _db.Users,
+            request => request.EmployeeId,
+            employee => employee.Id,
+            (request, employee) => new { request, employee })
+        .OrderByDescending(row => row.request.SubmittedAt)
+        .ThenByDescending(row => row.request.Id)
+        .Select(row => new OvertimeRequestDto(
+                row.request.Id,
+                row.request.EmployeeId,
+                row.employee.FullName,
+                row.employee.Department == null
+                    ? string.Empty
+                    : row.employee.Department.Name,
+                row.request.OvertimeType,
+                row.request.ProjectId,
+                row.request.Project == null
+                    ? null
+                    : row.request.Project.Name,
+                row.request.StartDate,
+                row.request.EndDate,
+                row.request.StartTime,
+                row.request.EndTime,
+                row.request.TotalMinutes,
+                row.request.Reason,
+                row.request.Status,
+                row.request.SubmittedAt,
+                row.request.ReviewedBy,
+                row.request.ReviewedAt,
+                row.request.CompensationType,
+                row.request.RejectionReason))
+        .ToListAsync();
 }
+
+public Task<int> ApproveOvertimeRequestsAsync(
+    int managerId,
+    IReadOnlyCollection<int>? requestIds,
+    string? compensationType)
+{
+    if (compensationType is not ("Paid" or "TimeOff"))
+    {
+        throw new BusinessException("Select Paid or TimeOff as the compensation type.");
+    }
+
+    return ReviewOvertimeRequestsAsync(
+        managerId,
+        requestIds,
+        status: "Approved",
+        compensationType: compensationType,
+        rejectionReason: null);
+}
+
+public Task<int> RejectOvertimeRequestsAsync(
+    int managerId,
+    IReadOnlyCollection<int>? requestIds,
+    string? rejectionReason)
+{
+    if (string.IsNullOrWhiteSpace(rejectionReason))
+    {
+        throw new BusinessException("Please provide a reason for rejection.");
+    }
+
+    var reason = rejectionReason.Trim();
+
+    if (reason.Length > 500)
+    {
+        throw new BusinessException("The rejection reason cannot exceed 500 characters.");
+    }
+
+    return ReviewOvertimeRequestsAsync(
+        managerId,
+        requestIds,
+        status: "Rejected",
+        compensationType: null,
+        rejectionReason: reason);
+}
+private async Task<int> ReviewOvertimeRequestsAsync(
+    int managerId,
+    IReadOnlyCollection<int>? requestIds,
+    string status,
+    string? compensationType,
+    string? rejectionReason)
+{
+    if (requestIds == null || requestIds.Count == 0)
+    {
+        throw new BusinessException("Please select at least one overtime request.");
+    }
+
+    var ids = requestIds.Distinct().ToArray();
+
+    if (ids.Any(id => id <= 0))
+    {
+        throw new BusinessException("Invalid overtime request ID.");
+    }
+
+    await using var transaction = await _db.Database.BeginTransactionAsync(
+        System.Data.IsolationLevel.Serializable);
+
+    var employeeIds = await _employeeDirectory.GetTeamEmployeeIds(managerId);
+
+    var query = _db.OvertimeRequests
+        .Where(request =>
+            ids.Contains(request.Id) &&
+            employeeIds.Contains(request.EmployeeId));
+
+    DateTime? reviewedAt = DateTime.UtcNow;
+
+    // Update all selected requests.
+    var updatedCount = await query
+        .Where(request => request.Status == "Submitted")
+        .ExecuteUpdateAsync(setters => setters
+            .SetProperty(request => request.Status, status)
+            .SetProperty(request => request.ReviewedBy, (int?)managerId)
+            .SetProperty(request => request.ReviewedAt, reviewedAt)
+            .SetProperty(request => request.CompensationType, compensationType)
+            .SetProperty(request => request.RejectionReason, rejectionReason));
+
+    if (updatedCount != ids.Length)
+    {
+        if (await query.CountAsync() != ids.Length)
+        {
+            throw new UnauthorizedAccessException(
+                "One or more selected requests are unavailable to you.");
+        }
+
+        throw new BusinessException(
+            "Only submitted overtime requests can be reviewed.");
+    }
+
+    await transaction.CommitAsync();
+
+    return updatedCount;
+}}

@@ -89,7 +89,65 @@ public class OvertimeController : ControllerBase
         return Ok(new
         {
             id = requestId,
+            overtimeType = request.OvertimeType,
+            projectId = request.ProjectId,
             message = "Overtime request submitted successfully."
         });
+    }
+    [HttpGet("manager/requests")]
+    [Authorize(Policy = "Manager")]
+    public async Task<IActionResult> GetManagerRequests()
+    {
+        if (CurrentUserId is not int managerId) return Unauthorized();
+
+        return Ok(await _service.GetManagerRequestsAsync(managerId));
+    }
+
+    [HttpPost("manager/approve")]
+    [Authorize(Policy = "Manager")]
+    public async Task<IActionResult> ApproveOvertimeRequests(
+        [FromBody] ApproveOvertimeRequestsDto request)
+    {
+        if (CurrentUserId is not int managerId) return Unauthorized();
+
+        try
+        {
+            var updatedCount = await _service.ApproveOvertimeRequestsAsync(
+                managerId, request.RequestIds, request.CompensationType);
+
+            return Ok(new
+            {
+                updatedCount,
+                message = "Overtime requests approved successfully."
+            });
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
+    [HttpPost("manager/reject")]
+    [Authorize(Policy = "Manager")]
+    public async Task<IActionResult> RejectOvertimeRequests(
+        [FromBody] RejectOvertimeRequestsDto request)
+    {
+        if (CurrentUserId is not int managerId) return Unauthorized();
+
+        try
+        {
+            var updatedCount = await _service.RejectOvertimeRequestsAsync(
+                managerId, request.RequestIds, request.RejectionReason);
+
+            return Ok(new
+            {
+                updatedCount,
+                message = "Overtime requests rejected successfully."
+            });
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
     }
 }

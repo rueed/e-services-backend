@@ -9,7 +9,10 @@ public class OvertimeRequest
 
     public int EmployeeId { get; set; }
 
-    public int ProjectId { get; set; }
+    public int? ProjectId { get; set; }
+
+    [MaxLength(20)]
+    public string OvertimeType { get; set; } = string.Empty;
 
     public DateOnly StartDate { get; set; }
 
@@ -32,13 +35,15 @@ public class OvertimeRequest
 
     public DateTime SubmittedAt { get; set; } = DateTime.UtcNow;
 
-    public int? ApprovedBy { get; set; }
+    public int? ReviewedBy { get; set; }
 
-    public DateTime? ApprovedAt { get; set; }
+    public DateTime? ReviewedAt { get; set; }
+    [MaxLength(20)]
+    public string? CompensationType { get; set; }
 
     [MaxLength(500)]
     public string? RejectionReason { get; set; }
 
     // Navigation property for the selected project.
-    public Project Project { get; set; } = null!;
+    public Project? Project { get; set; }
 }

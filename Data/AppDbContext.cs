@@ -105,12 +105,13 @@ modelBuilder.Entity<OvertimeRequest>()
     .HasOne(x => x.Project)
     .WithMany()
     .HasForeignKey(x => x.ProjectId)
+    .IsRequired(false)
     .OnDelete(DeleteBehavior.Restrict);
 
 modelBuilder.Entity<OvertimeRequest>()
     .HasOne<User>()
     .WithMany()
-    .HasForeignKey(x => x.ApprovedBy)
+    .HasForeignKey(x => x.ReviewedBy)
     .OnDelete(DeleteBehavior.Restrict);
 
 

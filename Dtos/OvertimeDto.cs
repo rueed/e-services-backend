@@ -3,7 +3,8 @@ using System.Text.Json.Serialization;
 namespace PerformanceApi.Dtos;
 
 public record SaveOvertimeRequestDto(
-    int ProjectId,
+    string OvertimeType,
+    int? ProjectId,
     DateOnly StartDate,
     DateOnly EndDate,
     [property: JsonRequired] TimeOnly StartTime,
@@ -16,8 +17,9 @@ public record OvertimeRequestDto(
     int EmployeeId,
     string EmployeeName,
     string DepartmentName,
-    int ProjectId,
-    string ProjectName,
+    string OvertimeType,
+    int? ProjectId,
+    string? ProjectName,
     DateOnly StartDate,
     DateOnly EndDate,
     TimeOnly StartTime,
@@ -26,8 +28,9 @@ public record OvertimeRequestDto(
     string Reason,
     string Status,
     DateTime SubmittedAt,
-    int? ApprovedBy,
-    DateTime? ApprovedAt,
+    int? ReviewedBy,
+    DateTime? ReviewedAt,
+    string? CompensationType,
     string? RejectionReason
 );
 
@@ -42,4 +45,13 @@ public record OvertimeEmployeeDto(
     int EmployeeId,
     string EmployeeName,
     string DepartmentName
+);
+public record ApproveOvertimeRequestsDto(
+    IReadOnlyCollection<int>? RequestIds,
+    string? CompensationType
+);
+
+public record RejectOvertimeRequestsDto(
+    IReadOnlyCollection<int>? RequestIds,
+    string? RejectionReason
 );
