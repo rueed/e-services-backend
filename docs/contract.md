@@ -1,221 +1,419 @@
 # Project Contract: performance-hub
 
-This file is the single source of truth between the two developers. If something here changes, change this file in a Pull Request and tell the other person before merging.
+This file is the single source of truth between the developers and between the backend and the frontend. If something here changes, change this file in the same Pull Request as the code and tell the others before merging.
+
+Last checked against the backend code: 2026-12-16.
 
 ## 1. Overview
 
-An employee Performance Management System. Employees set their own objectives, managers approve or reject them and evaluate performance, and HR sees everything through a general dashboard.
+An internal E-Services portal. An employee logs in once and opens the services available to them. There are two built-in services:
+
+- **Performance**: employees set objectives, managers approve or reject them, then both sides go through a 1 to 5 rating loop.
+- **Timesheet**: managers create tasks and assign them to their team, employees log time on them and submit each week for approval.
+
+Admins manage employees, departments, administrators and services, see everyone's objectives, and read the activity log.
 
 | Part | Owner |
 |---|---|
-| Users, Departments, Login, JWT, Authorization, General Dashboard (HR) | Jana |
-| Objectives, Evaluations, User Dashboard (Employee and Manager views) | Ruaa |
+| Users, Departments, Roles, Login, Password setup, Services and permissions, Activity log | Jana |
+| Objectives, Evaluations, History | Ruaa |
+| Timesheet, Tasks, Projects | Sereen |
 
-## 2. Stack and Repo
+## 2. Stack and Repos
 
-- Backend: .NET 10 Web API (Controllers, not Minimal APIs), EF Core, SQL Server
-- Frontend: React (Vite) in `frontend/`
+- Backend: .NET 10 Web API (Controllers), EF Core 10, SQL Server LocalDB. Repo: `performance-hub-backend`
+- Frontend: React (Vite). Repo: `performance-hub-frontend`
 - Auth: JWT Bearer
-- Repo layout:
+- Frontend dev URLs allowed by CORS: `http://localhost:5173`, `http://localhost:5174`
+- Backend URLs: `https://localhost:7027` and `http://localhost:5126` (`Properties/launchSettings.json`)
+- Frontend `.env` (never committed): `VITE_API_URL`, `VITE_RECAPTCHA_SITE_KEY`
+- Swagger UI is available in Development at `/swagger`
 
-```
-performance-hub/
-├── backend/      (PerformanceApi.csproj is directly inside this folder)
-├── frontend/
-├── docs/
-│   └── contract.md
-└── README.md
-```
+Backend settings go in `appsettings.Development.json` (git-ignored):
 
-- Frontend dev URL: `http://localhost:5173` (must be allowed in CORS)
-- Backend URL: use the port from `backend/Properties/launchSettings.json`. Put it in `frontend/.env` as `VITE_API_URL`. Do not commit `.env`.
+| Key | Used for |
+|---|---|
+| `ConnectionStrings:DefaultConnection` | database |
+| `Jwt:Key`, `Jwt:Issuer`, `Jwt:Audience` | tokens |
+| `Otp:SecretKey` | hashing OTP codes, at least 32 characters |
+| `EmailSettings:SmtpHost`, `SmtpPort`, `SenderEmail`, `AppPassword` | sending OTP emails |
+| `Recaptcha:SecretKey` | password setup |
+| `Development:SkipDatabaseSeeding` | optional, `true` turns off demo data |
+
+`appsettings.Development.json.example` currently contains only the first two rows.
 
 ## 3. Git Rules
 
-- Nobody pushes directly to `main`. Every task is a branch plus a Pull Request, and the other person reviews it.
-- Branch names: `feature/jana-<task>` and `feature/ruaa-<task>`.
+- Nobody pushes directly to `main`. Every task is a `feature/<name>-<topic>` branch plus a Pull Request, reviewed by a teammate.
 - Run `git pull origin main` before starting work and again before opening a PR.
-- Shared files are the ones that cause conflicts: `AppDbContext.cs`, `Program.cs`. Tell the other person before editing them and merge those PRs quickly.
-- Never commit secrets: connection strings, JWT key, passwords. Use `appsettings.Development.json` (git-ignored) and keep an `appsettings.Example.json` with fake values.
+- Tell the team before editing shared files (`AppDbContext.cs`, `Program.cs`) and merge those PRs quickly.
+- Only one person creates a migration at a time. Pull `main` first, and never edit a migration that was already applied.
+- Never commit secrets: connection strings, JWT key, passwords.
 
-## 4. Roles (fixed)
+## 4. Access Model
 
-`Employee`, `Manager`, `HR`
+`Admin` is the only stored role. Everything else is derived from data.
 
-There are no custom roles. Role values are stored and sent as these exact strings.
+| Who | How it is decided |
+|---|---|
+| Employee | any active account |
+| Manager | at least one active user has `ManagerCode` equal to this user's `EmployeeCode` |
+| Admin | a row in `UsersRole` with `RoleId = 1` |
 
-## 5. Entities
+- "A manager's team" means active users whose `ManagerCode` equals the manager's `EmployeeCode` (direct reports only).
+- There is no `HR` or `Manager` role value. HR screens use the `Admin` role.
+- One person can be both an Admin and a Manager. Being an Admin does not give Manager access.
+- The last active Admin who has a password cannot be demoted, deactivated or deleted (409).
 
-### Department (owner: Jana)
-| Field | Type | Notes |
-|---|---|---|
-| Id | int | PK |
-| Name | string | unique, required |
+### Service gates
 
-### User (owner: Jana)
-| Field | Type | Notes |
-|---|---|---|
-| Id | int | PK |
-| FullName | string | required |
-| Email | string | unique, required |
-| PasswordHash | string | never returned by the API |
-| Role | enum Role | Employee / Manager / HR |
-| DepartmentId | int | FK to Department |
-| ManagerId | int? | self reference, null for top level or HR |
-| IsActive | bool | default true |
+| Gate | Effect when it fails |
+|---|---|
+| Service enabled (`ServiceCatalog.IsEnabled`) | 403 on all `/objectives`, `/evaluations`, `/hr/objectives` (Performance) or `/timesheet` (Timesheet) endpoints |
+| Submission permission (`ServicesPermission`) | 403 on the submit endpoints only: `submit-drafts`, `resubmit-rejected`, `timesheet/submit` |
 
-"A manager's team" means all users whose `ManagerId` equals the manager's `Id`.
+- Built-in services are allowed by default. A row with `IsAllowed = false` blocks the employee.
+- Custom services are denied by default. The employee needs a row with `IsAllowed = true`. They are catalog entries only and have no functionality behind them yet.
 
-### Objective (owner: Ruaa)
-| Field | Type | Notes |
-|---|---|---|
-| Id | int | PK |
-| UserId | int | FK to User (the owner of the objective) |
-| Title | string | required |
-| Description | string | optional |
-| StartDate | date | required |
-| EndDate | date | required, after StartDate |
-| Progress | int | 0 to 100 |
-| Status | enum ObjectiveStatus | see flow below |
-| RejectionReason | string? | filled when rejected |
-| ReviewedByUserId | int? | the manager who approved or rejected |
-| CreatedAt | datetime (UTC) | |
-| UpdatedAt | datetime (UTC) | |
-
-### Evaluation (owner: Ruaa)
-| Field | Type | Notes |
-|---|---|---|
-| Id | int | PK |
-| UserId | int | the employee being evaluated |
-| ManagerId | int | the manager who wrote it |
-| Period | string | for example `2026-Q4` |
-| Score | decimal | 0 to 100 |
-| Comment | string | manager's comment |
-| CreatedAt | datetime (UTC) | |
-
-One evaluation per (UserId, Period).
-
-## 6. Objective Status Flow
-
-```
-Draft -> PendingApproval -> Approved -> InProgress -> Completed
-              |
-              v
-          Rejected -> (employee edits) -> PendingApproval
-```
-
-Enum `ObjectiveStatus`: `Draft`, `PendingApproval`, `Approved`, `Rejected`, `InProgress`, `Completed`.
-
-Rules:
-- Employee can edit title, description and dates only when status is `Draft` or `Rejected`.
-- Employee submits for approval: `Draft` or `Rejected` becomes `PendingApproval`.
-- Manager approves or rejects only objectives with status `PendingApproval` and only for their own team. Rejecting requires a reason.
-- Progress can be updated only after approval (`Approved`, `InProgress`). When progress becomes more than 0 the status becomes `InProgress`, and at 100 it becomes `Completed`.
-- Delete is allowed only for `Draft`.
-
-## 7. Authentication and JWT
-
-The token must contain these claims:
+## 5. Authentication and JWT
 
 | Claim | Meaning |
 |---|---|
 | `userId` | the user's Id |
-| `role` | `Employee`, `Manager` or `HR` |
 | `departmentId` | the user's department Id |
+| `tokenVersion` | must match `User.TokenVersion` |
+| `jti` | session Id, used by the activity log |
+| `role` | `Admin`, or absent |
 
-- Header: `Authorization: Bearer <token>`
-- Token lifetime: 8 hours (can be changed later)
-- Authorization is enforced in the backend. Hiding buttons in React is only for UX.
-- Ruaa's controllers must read `userId` and `role` from the token. They must never trust a user id sent by the client for "my data" endpoints.
+- Header: `Authorization: Bearer <token>`. Lifetime: 8 hours.
+- Every request checks the token against the database. It is rejected (401) if the user is inactive or deleted, or if the token version or role has changed.
+- Logout, status changes, role changes and deletion increase `TokenVersion`, which ends **all** of that user's sessions.
+- Manager status is not in the token. Read `isManager` from `/auth/me` or the login response.
+- Controllers must take the current user from the token, never from a user id sent by the client.
 
-**Until Jana's login is merged**, Jana adds seeded test users and a temporary dev-only endpoint that returns a token, so Ruaa can test:
+### First-time password setup
 
-| Email | Role |
+Admins create accounts without a password. There is no self-registration and no "forgot password" flow: setup works only while the account has no password.
+
+1. `request-otp` emails a 6-digit code. It is valid for 5 minutes, with a 60 second cooldown. The response is the same whether or not the account is eligible.
+2. `verify-otp` returns a `verificationGrant`, valid for 5 minutes. A code stops working after 5 wrong attempts.
+3. `set-password` needs the grant, a password of at least 8 characters, and a reCAPTCHA token.
+
+### Demo accounts
+
+Seeded in Development when the `Users` table is empty. Password for all: `Demo@123`.
+
+| Email | Access |
 |---|---|
-| employee@test.com | Employee |
-| manager@test.com | Manager (manager of the employee above) |
-| hr@test.com | HR |
+| `admin@demo.com` | Admin |
+| `ceo@demo.com` | Manager of the admin and both managers |
+| `manager@demo.com` | Manager (Engineering) |
+| `sara@demo.com` | Manager (Marketing) |
+| `noor@demo.com`, `maya@demo.com`, `omar@demo.com`, `lina@demo.com` | Employees of `manager@demo.com` |
+| `khaled@demo.com`, `huda@demo.com`, `yazan@demo.com` | Employees of `sara@demo.com` |
 
-## 8. API Endpoints
+## 6. Entities
 
-All routes start with `/api`. JSON uses camelCase, enums are sent as strings, dates are ISO 8601 UTC.
+### User
+| Field | Type | Notes |
+|---|---|---|
+| Id | int | PK |
+| EmployeeCode | string(50) | unique, cannot be changed through the API |
+| FullName, DisplayName, Position | string(150) | required |
+| Email | string(200) | unique, required |
+| PasswordHash | string? | null until password setup, never returned |
+| TokenVersion | int | see section 5 |
+| DepartmentId | int | FK to Department |
+| ManagerCode | string(50)? | FK to `User.EmployeeCode` |
+| ManagerName, ManagerEmail | string? | copied from the manager |
+| IsActive | bool | default true |
+| IsDeleted, DeletedAt | bool, datetime? | soft delete |
 
-### Auth (Jana)
+### Department
+`Id`, `Name` (string(100), unique).
+
+### Role, UsersRole
+`Role` has one row: `1 = Admin`. `UsersRole` links `EmployeeCode` to `RoleId`.
+
+### ServiceCatalog (class `ConfiguredService`)
+`Name` (PK, string(100), case-insensitive), `IsEnabled` (default true).
+
+### ServicesPermission
+`Id`, `EmployeeCode`, `Service`, `IsAllowed`. Unique per (EmployeeCode, Service).
+
+### PasswordSetupToken
+`Id`, `UserId`, `OtpHash`, `CreatedAt`, `ExpiresAt`, `AttemptCount`, `IsVerified`, `VerifiedAt`, `ConsumedAt`.
+
+### Objective
+| Field | Type | Notes |
+|---|---|---|
+| Id | int | PK |
+| UserId | int | the owner |
+| Title, Description | string | |
+| StartDate, EndDate | datetime | |
+| Progress | int | not used by any endpoint |
+| Status | enum ObjectiveStatus | section 7 |
+| RejectionReason | string? | cleared on resubmit and approve |
+| ReviewedByUserId | int? | manager who approved or rejected |
+| SelfRating | int? | 1 to 5 |
+| ManagerRating | int? | 1 to 5 |
+| ManagerAccepted | bool? | true if the manager accepted the self rating |
+| ManagerComment | string? | required when the manager changes the rating |
+| EmployeeReviewMessage | string? | message sent with a review request |
+| EvaluationStatus | enum EvaluationStatus | section 7 |
+| CreatedAt, UpdatedAt | datetime (UTC) | |
+
+### Evaluation
+A manager's overall score for an employee, separate from the per-objective rating loop.
+`Id`, `UserId`, `ManagerId`, `Period` (free text, for example `2026-Q4`), `Score` (decimal, 0 to 100), `Comment`, `CreatedAt`.
+
+### HistoryEntry
+`Id`, `UserId` (objective owner), `ObjectiveId`, `ObjectiveTitle` (snapshot), `Action`, `ActorUserId`, `Note`, `CreatedAt`.
+
+`HistoryAction`: `Created`, `Submitted`, `Approved`, `Rejected`, `SelfRated`, `ManagerApproved`, `ManagerReEvaluated`, `EmployeeSignedOff`, `EmployeeRequestedReview`.
+
+### ActivityLog
+Append-only. `Id`, `UserId`, `EmployeeCode`, `EmployeeName`, `SessionId`, `ActivityType`, `ServiceName`, `OccurredAt`, `Result`, `Details`, `AttemptedIdentifierMasked`.
+
+- `ActivityType`: `Login Attempt`, `Login Success`, `Login Failed`, `Logout`, `Session Expired`, `Session Revoked`, `Service Opened`, `Access Denied`
+- `Result`: `Attempt`, `Success`, `Failed`, `Denied`
+
+### Project, ProjectManagerAssignment
+- Project: `Id`, `Name`, `Description`, `TotalHours`, `StartDate`, `EndDate`, `CreatedBy`, `CreatedAt`, `IsActive`
+- ProjectManagerAssignment: `ProjectId` + `ManagerId` (PK), `AssignedBy`, `AssignedAt`
+
+### AvailableTask, TaskAssignment
+- AvailableTask: `Id`, `Name` (max 200), `Description` (max 500), `StartDate`, `EndDate`, `IsActive`, `CreatedByManagerId`, `ProjectId`
+- TaskAssignment: `TaskId` + `EmployeeId` (PK), `AssignedBy`, `AssignedAt`
+
+### TimeSheet, TimeSheetEntry
+- TimeSheet (one per employee per day): `Id`, `EmployeeId`, `WorkDate`, `WeekStartDate`, `Status`, `SubmittedAt`, `ReviewedAt`, `ApprovedBy` (the reviewer, also set on rejection)
+- TimeSheetEntry (one per task per day): `Id`, `TimesheetId`, `TaskId`, `Minutes`
+
+## 7. Performance Flow
+
+### Objective status
+
+```
+Draft -> PendingApproval -> Approved
+              |    ^
+              v    |
+            Rejected (employee edits, then resubmits)
+```
+
+- Employees submit drafts together, at least **3** at once, and only one time. After that they cannot create new objectives.
+- Only `Draft` and `Rejected` objectives can be edited.
+- The manager approves or rejects **all** of an employee's pending objectives together. Rejecting requires a reason.
+- All rejected objectives are resubmitted together.
+- `InProgress` and `Completed` exist in the enum, but nothing sets them.
+
+### Evaluation status (per objective, only after `Approved`)
+
+```
+NotRated --self rating--> PendingManagerReview --accept--> Resolved
+                            |            ^                    ^
+                   new rating + comment  | request review     | sign off
+                            v            |                    |
+                        AwaitingEmployeeResponse -------------+
+```
+
+## 8. Timesheet Rules
+
+- Work days are Sunday to Thursday, and `weekStart` is always a Sunday.
+- Entries can be added, changed or deleted only for **today**.
+- A task can be added once per day, and only if it is assigned to the employee, active and not ended.
+- A day can have at most 8 hours. To submit a week, each of the 5 days must have **exactly** 8 hours.
+- Week status: `Draft -> Submitted -> Approved` or `Rejected`. Only `Draft` and `Rejected` weeks can be edited or submitted.
+- A manager creates tasks only under active projects assigned to them, with a start date of today or later and an end date after it.
+- Managers manage only tasks they created. Deleting a task sets `IsActive = false`.
+
+## 9. API Endpoints
+
+All routes start with `/api`. "Logged in" means any active user. "Manager" endpoints work on the manager's own team only.
+
+### Auth
 | Method | Route | Access | Purpose |
 |---|---|---|---|
-| POST | `/auth/login` | public | email and password, returns `{ token, user }` |
-| GET | `/auth/me` | any logged in | current user info |
+| POST | `/auth/login` | public | `{ email, password }`, returns `{ token, user }` |
+| POST | `/auth/logout` | logged in | ends all of the user's sessions |
+| GET | `/auth/me` | logged in | current user |
+| POST | `/auth/password-setup/request-otp` | public | `{ email }` |
+| POST | `/auth/password-setup/verify-otp` | public | `{ email, otp }`, returns `{ message, verificationGrant }` |
+| POST | `/auth/password-setup/set-password` | public | `{ email, verificationGrant, password, confirmPassword, recaptchaToken }` |
 
-### Users and Departments (Jana)
+`user` is a `UserDto`: `id`, `employeeCode`, `fullName`, `displayName`, `email`, `position`, `departmentId`, `managerCode`, `managerName`, `managerEmail`, `isActive`, `isManager`, `role` (`"Admin"` or `null`).
+
+### Users
 | Method | Route | Access | Purpose |
 |---|---|---|---|
-| GET | `/users` | HR | list all users |
-| GET | `/users/{id}` | HR, or the user himself, or his manager | one user |
-| GET | `/users/my-team` | Manager | direct reports |
-| POST | `/users` | HR | create user |
-| PUT | `/users/{id}` | HR | update user |
-| DELETE | `/users/{id}` | HR | deactivate user |
-| GET | `/departments` | any logged in | list departments |
-| POST / PUT / DELETE | `/departments` | HR | manage departments |
+| GET | `/users` | Admin | all users that are not deleted, with `departmentName` |
+| GET | `/users/my-team` | Manager | direct reports (403 if there are none) |
+| GET | `/users/{id}` | Admin, the user, or their manager | one user |
+| POST | `/users` | Admin | `{ employeeCode, fullName, displayName, email, position, departmentId, managerCode?, role? }` |
+| PUT | `/users/{id}` | Admin | same without `employeeCode`, plus `isActive?` |
+| PUT | `/users/{id}/status` | Admin | `{ isActive }` |
+| PUT | `/users/{id}/role` | Admin | make the user an Admin, no body |
+| DELETE | `/users/{id}/role` | Admin | remove the Admin role |
+| DELETE | `/users/{id}` | Admin | soft delete |
 
-### Objectives (Ruaa)
+In `PUT /users/{id}`, leaving out `role` keeps the current role, while sending `role: null` removes Admin. Circular manager relationships are rejected.
+
+### Departments
 | Method | Route | Access | Purpose |
 |---|---|---|---|
-| GET | `/objectives/mine` | any logged in | my objectives |
-| GET | `/objectives/team` | Manager (own team), HR (all) | team objectives, optional `?status=` and `?userId=` |
-| GET | `/objectives/{id}` | owner, owner's manager, HR | one objective |
-| POST | `/objectives` | any logged in | create objective for myself (status `Draft`) |
-| PUT | `/objectives/{id}` | owner | edit (only `Draft` or `Rejected`) |
-| DELETE | `/objectives/{id}` | owner | delete (only `Draft`) |
-| POST | `/objectives/{id}/submit` | owner | send for approval |
-| POST | `/objectives/{id}/approve` | Manager of the owner | approve |
-| POST | `/objectives/{id}/reject` | Manager of the owner | body `{ "reason": "..." }` |
-| PATCH | `/objectives/{id}/progress` | owner | body `{ "progress": 0-100 }` |
+| GET | `/departments` | logged in | list |
+| POST | `/departments` | Admin | `{ name }` |
+| PUT | `/departments/{id}` | Admin | `{ name }` |
 
-### Evaluations (Ruaa)
+There is no delete endpoint.
+
+### Objectives
 | Method | Route | Access | Purpose |
 |---|---|---|---|
-| GET | `/evaluations/mine` | any logged in | my evaluations |
-| GET | `/evaluations/team` | Manager (own team), HR (all) | team evaluations |
-| POST | `/evaluations` | Manager of the employee | create evaluation |
-| PUT | `/evaluations/{id}` | Manager who wrote it | edit |
+| GET | `/objectives/mine` | logged in | my objectives |
+| POST | `/objectives` | logged in | create a draft: `{ title, description, startDate, endDate }` |
+| PUT | `/objectives/{id}` | owner | edit, same body |
+| POST | `/objectives/submit-drafts` | logged in + submission permission | `{ ids: [] }` |
+| POST | `/objectives/resubmit-rejected` | logged in + submission permission | no body |
+| GET | `/objectives/team` | Manager | the team's objectives |
+| POST | `/objectives/team/{userId}/approve` | Manager | approve all pending |
+| POST | `/objectives/team/{userId}/reject` | Manager | `{ reason }` |
 
-### Dashboard (Jana)
-Optional query parameters on all of these: `departmentId`, `from`, `to`.
-
+### Evaluations
 | Method | Route | Access | Purpose |
 |---|---|---|---|
-| GET | `/dashboard/summary` | HR (Manager: own department) | totals: employees, objectives, average progress, overdue objectives |
-| GET | `/dashboard/objectives-by-status` | HR (Manager: own department) | count per status (pie chart) |
-| GET | `/dashboard/progress-by-department` | HR | average progress per department (bar chart) |
-| GET | `/dashboard/score-distribution` | HR (Manager: own department) | evaluation score buckets |
+| GET | `/evaluations/mine` | logged in | my overall evaluations |
+| GET | `/evaluations/team` | Manager | evaluations I wrote |
+| GET | `/evaluations/team-members` | Manager | `[{ id, fullName }]` |
+| POST | `/evaluations` | Manager | `{ userId, period, score, comment }` |
+| GET | `/evaluations/objectives/pending-evaluation` | logged in | my approved objectives with no self rating: `{ count, items }` |
+| PUT | `/evaluations/objectives/{id}/self` | owner | `{ rating }` |
+| PUT | `/evaluations/objectives/{id}/review` | Manager | no `rating` accepts the self rating; `{ rating, comment }` changes it |
+| PUT | `/evaluations/objectives/{id}/signoff` | owner | accept the manager's rating |
+| PUT | `/evaluations/objectives/{id}/request-review` | owner | `{ message }` |
 
-Jana's dashboard queries read the `Objectives` and `Evaluations` tables. Ruaa must not rename those tables or columns without telling Jana.
-
-## 9. Permission Summary
-
-| Action | Employee | Manager | HR |
+### History
+| Method | Route | Access | Purpose |
 |---|---|---|---|
-| Create objective for myself | yes | yes | yes |
-| See my own objectives and evaluations | yes | yes | yes |
-| See team objectives | no | own team | all |
-| Approve or reject objectives | no | own team | no (open question) |
-| Write evaluations | no | own team | no |
-| Manage users and departments | no | no | yes |
-| General dashboard | no | own department | all |
+| GET | `/history/mine` | logged in | my history |
+| GET | `/history/user/{userId}` | the user, their manager, or Admin | a user's history |
 
-## 10. Conventions
+### HR dashboard
+| Method | Route | Access | Purpose |
+|---|---|---|---|
+| GET | `/hr/employees` | Admin | active employees who are not Admins |
+| GET | `/hr/objectives` | Admin | all objectives of those employees |
 
-- Errors use standard ProblemDetails JSON. Status codes: 400 validation, 401 not logged in, 403 not allowed, 404 not found.
-- Return DTOs, never the EF entities directly. Never return `PasswordHash`.
-- CORS: allow `http://localhost:5173`.
-- Database: each developer runs a local SQL Server database. Share changes only through EF migrations committed to the repo. Before creating a migration, pull `main` first. If both of you create migrations at the same time, one person re-creates theirs after merging.
+There are no `/dashboard` endpoints. The frontend calculates the totals and charts.
 
-## 11. Open Questions for the Supervisor
+### Services and activity
+| Method | Route | Access | Purpose |
+|---|---|---|---|
+| GET | `/services` | logged in | my built-in services: `[{ name, canSubmit, canApprove }]` |
+| GET | `/services/configured` | logged in | my custom services: `{ services: [{ name, status }] }` |
+| POST | `/activity/service-opened` | logged in | `{ serviceName }`, logs the visit; 204, 403 or 404 |
 
-1. Should HR also be able to approve or reject objectives?
-2. Is a self-registration page needed, or does HR create all accounts?
-3. Should a rejected or completed objective be allowed to be reopened?
-4. Is evaluation per quarter, per month, or free?
+### Administration
+| Method | Route | Access | Purpose |
+|---|---|---|---|
+| GET | `/admin/administrators` | Admin | list Admins |
+| GET | `/admin/services` | Admin | `{ services: [{ name, isEnabled }] }` |
+| PUT | `/admin/services/availability` | Admin | `{ serviceName, isEnabled }` |
+| GET | `/admin/service-permissions` | Admin | services and every employee's permissions |
+| POST | `/admin/service-permissions` | Admin | add a custom service: `{ name }` |
+| GET | `/admin/service-permissions/{employeeCode}` | Admin | `{ employeeCode, performance, timesheet }` |
+| PUT | `/admin/service-permissions/{employeeCode}` | Admin | `{ service, isAllowed }` |
+| GET | `/admin/activity-logs` | Admin | paged log |
+| GET | `/admin/activity-logs/export` | Admin | CSV, same filters |
 
-Decisions made so far: manager approval is required, roles are fixed, the dashboard shows numbers, charts and a department filter, and evaluation has both a score and a manager comment.
+Activity log filters: `employeeCode`, `activityType`, `serviceName`, `result`, `fromDate`, `toDate`. The list also takes `page` and `pageSize` (1 to 100, default 25) and returns `{ records, totalRecords, currentPage, pageSize, totalPages }`.
+
+### Timesheet: employee
+| Method | Route | Access | Purpose |
+|---|---|---|---|
+| GET | `/timesheet/my-tasks?workDate=` | logged in | tasks assigned to me |
+| GET | `/timesheet/week?weekStart=` | logged in | my week |
+| POST | `/timesheet/entries` | logged in | `{ taskId, workDate }` |
+| DELETE | `/timesheet/entries/{entryId}` | owner | remove an entry |
+| PUT | `/timesheet/day` | logged in | `{ workDate, entries: [{ entryId, hours, minutes }] }` |
+| POST | `/timesheet/submit` | logged in + submission permission | `{ weekStart }` |
+| GET | `/timesheet/history?fromDate=&toDate=` | logged in | my weeks |
+
+In the `week` and `history` responses, `projectId` and `projectName` actually hold the **task** id and name.
+
+### Timesheet: manager
+| Method | Route | Access | Purpose |
+|---|---|---|---|
+| GET | `/timesheet/manager/me` | Manager | `{ id }` |
+| GET | `/timesheet/manager/projects` | Manager | active projects assigned to me |
+| GET | `/timesheet/manager/tasks?projectId=` | Manager | my current tasks in a project (started and not ended) |
+| POST | `/timesheet/manager/tasks` | Manager | `{ name, description?, startDate, endDate, projectId }` |
+| DELETE | `/timesheet/manager/tasks/{taskId}` | Manager | deactivate a task |
+| GET | `/timesheet/manager/employees` | Manager | my team: `[{ id, name }]` |
+| GET | `/timesheet/manager/tasks/{taskId}/employees` | Manager | assigned employee ids |
+| POST | `/timesheet/manager/tasks/{taskId}/assign` | Manager | `{ employeeIds: [] }`, only adds |
+| GET | `/timesheet/manager/submitted-weeks?status=` | Manager | team weeks, default `Submitted` |
+| GET | `/timesheet/manager/week?employeeId=&weekStart=` | Manager | an employee's week |
+| POST | `/timesheet/manager/approve` | Manager | `{ employeeId, weekStart }` |
+| POST | `/timesheet/manager/reject` | Manager | `{ employeeId, weekStart }`, no reason |
+
+The `projectmanager/*` actions (create, delete and assign projects) are marked `[NonAction]`, so they are **not reachable**. Projects and their manager assignments have to be added directly in the database.
+
+## 10. Permission Summary
+
+| Action | Employee | Manager | Admin |
+|---|---|---|---|
+| Create and submit my own objectives and timesheet | yes | yes | yes |
+| See team objectives and history | no | own team | all |
+| Approve or reject objectives, rate objectives | no | own team | no |
+| Write overall evaluations | no | own team | no |
+| Create and assign tasks, review timesheets | no | own team | no |
+| Manage users, departments, admins and services | no | no | yes |
+| Read the activity log | no | no | yes |
+
+Submitting also depends on the service gates in section 4.
+
+## 11. Conventions
+
+- JSON is camelCase and enums are sent as strings. Timesheet dates are `yyyy-MM-dd`.
+- Status codes: 400 validation or business rule, 401 not logged in or session ended, 403 not allowed, 404 not found, 409 conflict, 500 unexpected.
+- Error bodies are not uniform yet. The frontend must handle all of these:
+
+| Shape | Where |
+|---|---|
+| `{ "title": "..." }` | objectives, evaluations |
+| `{ "message": "..." }` | timesheet, admin, password setup, unexpected errors |
+| plain string | login, users, departments, some password setup and permission errors |
+| ProblemDetails with `errors` | automatic DTO validation |
+
+- Never return `PasswordHash`. New endpoints should return DTOs. Objectives, evaluations and departments still return entities.
+- Each developer runs a local database. Share schema changes only through EF migrations.
+
+## 12. Known Gaps
+
+Places where the code does less than expected. Decide on each one, then update this file.
+
+1. `EndDate` after `StartDate` and a non-empty `Title` are not validated for objectives.
+2. Nothing prevents two evaluations for the same employee and period, and evaluations cannot be edited.
+3. An employee can send a new self rating at any time while the objective is `Approved`, even after `Resolved`. This reopens the review.
+4. Objectives cannot be deleted, and drafts left out of the one-time submission can never be submitted.
+5. `Progress`, `InProgress` and `Completed` are unused.
+6. Reviewing a timesheet week that does not exist or is not `Submitted` returns 500 instead of 400.
+7. Projects cannot be managed through the API (section 9).
+
+## 13. Decisions and Open Questions
+
+How the code currently answers the original questions:
+
+| Question | Current behavior |
+|---|---|
+| Can HR approve or reject objectives? | No, only the employee's manager |
+| Is there self-registration? | No, an Admin creates the account and the employee sets a password by OTP |
+| Can a rejected objective be reopened? | Yes, by editing and resubmitting |
+| Is evaluation quarterly, monthly or free? | Free text period |
+
+Still open:
+
+1. Can employees start a new set of objectives for a new period? Right now they submit only once.
+2. Should there be a "forgot password" flow?
+3. Should rejecting a timesheet require a reason, as it does for objectives?
