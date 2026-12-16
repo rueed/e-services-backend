@@ -1,5 +1,6 @@
 ﻿using Microsoft.AspNetCore.Mvc;
 using PerformanceApi.Data;
+using PerformanceApi.Authorization;
 using PerformanceApi.Dtos;
 using PerformanceApi.Models;
 using Microsoft.EntityFrameworkCore;
@@ -8,7 +9,7 @@ namespace PerformanceApi.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
-[Authorize]
+[Authorize(Policy = ServiceEnabledRequirement.PerformancePolicy)]
 public class ObjectivesController : ControllerBase
 {
     private readonly AppDbContext _context;
@@ -93,6 +94,7 @@ public class ObjectivesController : ControllerBase
     }
 
     [HttpPost("submit-drafts")]
+    [Authorize(Policy = ServiceSubmissionRequirement.PerformancePolicy)]
     public async Task<IActionResult> SubmitDrafts(SubmitObjectivesDto dto)
     {
         var userId = GetUserIdFromContext();
@@ -135,6 +137,7 @@ public class ObjectivesController : ControllerBase
     }
 
     [HttpPost("resubmit-rejected")]
+    [Authorize(Policy = ServiceSubmissionRequirement.PerformancePolicy)]
     public async Task<IActionResult> ResubmitRejected()
     {
         var userId = GetUserIdFromContext();

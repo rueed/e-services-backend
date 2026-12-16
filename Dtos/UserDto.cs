@@ -19,6 +19,6 @@ public class UserDto
     public bool IsActive { get; set; }
     public bool IsManager { get; set; }
 
-    public string Role { get; set; } = "Employee";
+    public string? Role { get; set; }
 }
 

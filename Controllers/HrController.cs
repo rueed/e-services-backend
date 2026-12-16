@@ -1,28 +1,30 @@
 ﻿using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using PerformanceApi.Authorization;
 using PerformanceApi.Data;
+using PerformanceApi.Services;
 
 namespace PerformanceApi.Controllers;
 
-// HR = an account with the Admin role. Read-only: HR can only look, not change.
 [ApiController]
 [Route("api/[controller]")]
-[Authorize(Roles = "Admin")]
+[Authorize(Roles = AccountRoles.Admin)]
 public class HrController : ControllerBase
 {
     private readonly AppDbContext _context;
+    private readonly AccountRoles _roles;
 
-    public HrController(AppDbContext context)
+    public HrController(AppDbContext context, AccountRoles roles)
     {
         _context = context;
+        _roles = roles;
     }
 
     // Employee codes of everyone who has the Admin role
     private async Task<List<string>> GetAdminCodesAsync()
     {
-        return await _context.UsersRoles
-            .Where(ur => ur.Role.RoleName == "Admin")
+        return await _roles.Administrators
             .Select(ur => ur.EmployeeCode)
             .ToListAsync();
     }
@@ -55,6 +57,7 @@ public class HrController : ControllerBase
     // GET api/hr/objectives  -> the objectives of every active employee (not Admin)
     // (the frontend filters by user when HR clicks an employee)
     [HttpGet("objectives")]
+    [Authorize(Policy = ServiceEnabledRequirement.PerformancePolicy)]
     public async Task<IActionResult> GetAllObjectives()
     {
         var adminCodes = await GetAdminCodesAsync();

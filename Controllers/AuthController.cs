@@ -15,48 +15,64 @@ public class AuthController : ControllerBase
 {
     private readonly AppDbContext _db;
     private readonly TokenService _tokens;
+    private readonly ActivityLogService _activity;
+    private readonly AccountRoles _roles;
     private readonly PasswordHasher<User> _hasher = new();
 
-    public AuthController(AppDbContext db, TokenService tokens)
+    public AuthController(AppDbContext db, TokenService tokens, AccountRoles roles, ActivityLogService activity)
     {
         _db = db;
         _tokens = tokens;
+        _roles = roles;
+        _activity = activity;
     }
 
     [HttpPost("login")]
     public async Task<ActionResult<LoginResponseDto>> Login(LoginRequestDto request)
     {
+        var submitted = DateTime.UtcNow;
         var user = await _db.Users
             .FirstOrDefaultAsync(u => u.Email == request.Email.Trim());
 
-        if (user == null || !user.IsActive)
+        await _activity.LoginAttemptAsync(user, request.Email.Trim(), submitted);
+        if (user == null || !user.IsActive || user.IsDeleted || string.IsNullOrEmpty(user.PasswordHash) ||
+            _hasher.VerifyHashedPassword(user, user.PasswordHash, request.Password) == PasswordVerificationResult.Failed)
         {
+            await _activity.LoginFailedAsync(user, request.Email.Trim());
             return Unauthorized("Invalid email or password");
         }
 
-        var result = _hasher.VerifyHashedPassword(
-            user,
-            user.PasswordHash,
-            request.Password
-        );
-
-        if (result == PasswordVerificationResult.Failed)
-        {
-            return Unauthorized("Invalid email or password");
-        }
-
-        bool isAdmin = await _db.UsersRoles.AnyAsync(ur =>
-            ur.EmployeeCode == user.EmployeeCode &&
-            ur.Role.RoleName == "Admin"
-        );
-
-        string role = isAdmin ? "Admin" : "Employee";
+        var role = await GetRoleAsync(user);
+        var issued = _tokens.CreateToken(user, role);
+        var dto = await ToDtoAsync(user, role);
+        await _activity.LoginSuccessAsync(user, issued.SessionId, issued.ExpiresAt);
 
         return Ok(new LoginResponseDto
         {
-            Token = _tokens.CreateToken(user, role),
-            User = await ToDtoAsync(user)
+            Token = issued.Token,
+            User = dto
         });
+    }
+
+    [Authorize]
+    [HttpPost("logout")]
+    public async Task<IActionResult> Logout(CancellationToken cancellationToken)
+    {
+        if (!int.TryParse(User.FindFirst("userId")?.Value, out var userId) ||
+            !int.TryParse(User.FindFirst(TokenService.TokenVersionClaim)?.Value, out var tokenVersion))
+        {
+            return Unauthorized();
+        }
+
+        var updated = await _db.Users
+            .Where(user => user.Id == userId && user.IsActive && !user.IsDeleted && user.TokenVersion == tokenVersion)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(user => user.TokenVersion, user => user.TokenVersion + 1), cancellationToken);
+
+        if (updated != 1) return Unauthorized();
+
+        await _activity.LogoutAsync(userId, ActivityLogService.SessionId(User), tokenVersion);
+        return NoContent();
     }
 
     [Authorize]
@@ -72,20 +88,19 @@ public class AuthController : ControllerBase
 
         var user = await _db.Users.FindAsync(userId);
 
-        if (user == null || !user.IsActive)
+        if (user == null || !user.IsActive || user.IsDeleted)
         {
             return Unauthorized();
         }
 
-        return Ok(await ToDtoAsync(user));
+        return Ok(await ToDtoAsync(user, await GetRoleAsync(user)));
     }
 
-    private async Task<UserDto> ToDtoAsync(User user)
+    private async Task<string?> GetRoleAsync(User user) =>
+        await _roles.IsAdminAsync(user.EmployeeCode) ? AccountRoles.Admin : null;
+
+    private async Task<UserDto> ToDtoAsync(User user, string? role)
     {
-        bool isAdmin = await _db.UsersRoles.AnyAsync(ur =>
-            ur.EmployeeCode == user.EmployeeCode &&
-            ur.Role.RoleName == "Admin"
-        );
 
         bool isManager = await _db.Users.AnyAsync(u =>
             u.ManagerCode == user.EmployeeCode &&
@@ -110,7 +125,7 @@ public class AuthController : ControllerBase
             IsActive = user.IsActive,
             IsManager = isManager,
 
-            Role = isAdmin ? "Admin" : "Employee"
+            Role = role
         };
     }
 }

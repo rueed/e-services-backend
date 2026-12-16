@@ -13,10 +13,11 @@ public class User
     public string Position { get; set; } = string.Empty;
 
     // Authentication
-    public string PasswordHash { get; set; } = string.Empty;
+    public string? PasswordHash { get; set; }
+    public int TokenVersion { get; set; }
 
-    
-    
+
+
 
     // Department
     public int DepartmentId { get; set; }
@@ -30,4 +31,6 @@ public class User
 
     // Account Status
     public bool IsActive { get; set; } = true;
+    public bool IsDeleted { get; set; }
+    public DateTime? DeletedAt { get; set; }
 }

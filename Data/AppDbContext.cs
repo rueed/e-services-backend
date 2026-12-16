@@ -12,6 +12,26 @@ public class AppDbContext : DbContext
     {
     }
 
+    public DbSet<ActivityLog> ActivityLogs => Set<ActivityLog>();
+
+    private void CheckActivityChanges()
+    {
+        if (ChangeTracker.Entries<ActivityLog>().Any(e => e.State is EntityState.Modified or EntityState.Deleted))
+            throw new InvalidOperationException("Activity logs are append-only.");
+    }
+
+    public override int SaveChanges(bool acceptAllChangesOnSuccess)
+    {
+        CheckActivityChanges();
+        return base.SaveChanges(acceptAllChangesOnSuccess);
+    }
+
+    public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+    {
+        CheckActivityChanges();
+        return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+    }
+
     // Ruaa: Objectives and Evaluations
     public DbSet<Objective> Objectives { get; set; }
     public DbSet<Evaluation> Evaluations { get; set; }
@@ -19,21 +39,38 @@ public class AppDbContext : DbContext
 
     // Jana: Users, Departments, Roles, Permissions
     public DbSet<User> Users => Set<User>();
+    public DbSet<PasswordSetupToken> PasswordSetupTokens => Set<PasswordSetupToken>();
     public DbSet<Department> Departments => Set<Department>();
     public DbSet<RoleEntity> Roles => Set<RoleEntity>();
     public DbSet<UsersRole> UsersRoles => Set<UsersRole>();
     public DbSet<ServicesPermission> ServicesPermissions => Set<ServicesPermission>();
+    public DbSet<ConfiguredService> ConfiguredServices => Set<ConfiguredService>();
+
     // Sereen: Timesheet and Project Management
-public DbSet<TimeSheet> Timesheets { get; set; }
-public DbSet<TimeSheetEntry> TimesheetEntry { get; set; }
-public DbSet<AvailableTask> AvailableTasks { get; set; }
-public DbSet<TaskAssignment> TaskAssignments { get; set; }
-public DbSet<Project> Projects { get; set; }
-public DbSet<ProjectManagerAssignment> ProjectManagerAssignments { get; set; }
+    public DbSet<TimeSheet> Timesheets { get; set; }
+    public DbSet<TimeSheetEntry> TimesheetEntry { get; set; }
+    public DbSet<AvailableTask> AvailableTasks { get; set; }
+    public DbSet<TaskAssignment> TaskAssignments { get; set; }
+    public DbSet<Project> Projects { get; set; }
+    public DbSet<ProjectManagerAssignment> ProjectManagerAssignments { get; set; }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
+
+        modelBuilder.Entity<ActivityLog>(log =>
+        {
+            log.HasOne<User>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.NoAction);
+            log.Property(x => x.OccurredAt).HasConversion(v => v, v => DateTime.SpecifyKind(v, DateTimeKind.Utc));
+            log.HasIndex(x => new { x.EmployeeCode, x.OccurredAt });
+            log.HasIndex(x => new { x.OccurredAt, x.Id });
+            log.HasIndex(x => new { x.ActivityType, x.ExpiresAt });
+            log.HasIndex(x => new { x.SessionId, x.ActivityType }).IsUnique()
+                .HasFilter("[SessionId] IS NOT NULL AND [ActivityType] IN ('Login Success','Logout')");
+            log.HasIndex(x => x.SessionId).IsUnique()
+                .HasFilter("[SessionId] IS NOT NULL AND [ActivityType] IN ('Session Expired','Session Revoked')");
+            log.HasIndex(x => new { x.SessionId, x.OccurredAt });
+        });
 
         // Sereen: Timesheet relationships
 
@@ -116,7 +153,12 @@ public DbSet<ProjectManagerAssignment> ProjectManagerAssignments { get; set; }
 
             entity.HasIndex(u => u.Email).IsUnique();
 
-            entity.Property(u => u.PasswordHash).IsRequired();
+            entity.Property(u => u.PasswordHash).IsRequired(false);
+            entity.Property(u => u.TokenVersion).HasDefaultValue(0);
+            entity.Property(u => u.IsDeleted).HasDefaultValue(false);
+            entity.ToTable("Users", table => table.HasCheckConstraint(
+                "CK_Users_DeletionState",
+                "([IsDeleted] = 0 AND [DeletedAt] IS NULL) OR ([IsDeleted] = 1 AND [IsActive] = 0 AND [DeletedAt] IS NOT NULL)"));
 
             entity.Property(u => u.ManagerCode).HasMaxLength(50);
             entity.Property(u => u.ManagerName).HasMaxLength(150);
@@ -136,10 +178,12 @@ public DbSet<ProjectManagerAssignment> ProjectManagerAssignments { get; set; }
 
         modelBuilder.Entity<RoleEntity>(entity =>
         {
-            entity.ToTable("Role");
+            entity.ToTable("Role", table => table.HasCheckConstraint(
+                "CK_Role_AdminOnly", "[RoleId] = 1 AND [RoleName] COLLATE Latin1_General_100_BIN2 = N'Admin' AND DATALENGTH([RoleName]) = 10"));
 
             entity.HasKey(r => r.RoleId);
-            entity.Property(r => r.RoleName).IsRequired().HasMaxLength(50);
+            entity.Property(r => r.RoleName).IsRequired().HasMaxLength(50)
+                .UseCollation(PerformanceApi.Services.AccountRoles.RoleNameCollation);
             entity.HasIndex(r => r.RoleName).IsUnique();
 
             entity.HasData(new RoleEntity
@@ -182,6 +226,33 @@ public DbSet<ProjectManagerAssignment> ProjectManagerAssignments { get; set; }
                   .HasForeignKey(sp => sp.EmployeeCode)
                   .HasPrincipalKey(u => u.EmployeeCode)
                   .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<ConfiguredService>(entity =>
+        {
+            entity.ToTable("ServiceCatalog", "dbo");
+            entity.HasKey(service => service.Name);
+            entity.Property(service => service.IsEnabled).HasDefaultValue(true);
+            entity.Property(service => service.Name).HasMaxLength(100).UseCollation("Latin1_General_100_CI_AS");
+        });
+
+        // Jana: Password Setup OTP
+        modelBuilder.Entity<PasswordSetupToken>(entity =>
+        {
+            entity.HasKey(t => t.Id);
+
+            entity.Property(t => t.AttemptCount).HasDefaultValue(0);
+            entity.Property(t => t.IsVerified).HasDefaultValue(false);
+
+            entity.Property(t => t.OtpHash)
+                  .IsRequired();
+
+            entity.HasOne(t => t.User)
+                  .WithMany()
+                  .HasForeignKey(t => t.UserId)
+                  .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasIndex(t => t.UserId);
         });
     }
 }

@@ -1,10 +1,11 @@
 ﻿using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
+using System.Security.Claims;
 using Microsoft.EntityFrameworkCore;
 using PerformanceApi.Data;
 using PerformanceApi.Dtos;
 using PerformanceApi.Models;
+using PerformanceApi.Services;
 
 namespace PerformanceApi.Controllers;
 
@@ -14,11 +15,15 @@ namespace PerformanceApi.Controllers;
 public class UsersController : ControllerBase
 {
     private readonly AppDbContext _db;
-    private readonly PasswordHasher<User> _hasher = new();
+    private (int Id, string Reason)? _revocation;
+    private readonly ActivityLogService _activity;
+    private readonly AccountRoles _roles;
 
-    public UsersController(AppDbContext db)
+    public UsersController(AppDbContext db, AccountRoles roles, ActivityLogService activity)
     {
         _db = db;
+        _roles = roles;
+        _activity = activity;
     }
 
     private int CurrentUserId =>
@@ -26,21 +31,36 @@ public class UsersController : ControllerBase
 
     // Get all users - Admin only
     [HttpGet]
-    [Authorize(Roles = "Admin")]
-    public async Task<IActionResult> GetAll()
+    [Authorize(Roles = AccountRoles.Admin)]
+    public async Task<ActionResult<List<UserDirectoryDto>>> GetAll(CancellationToken cancellationToken)
     {
-        var users = await _db.Users
-            .OrderBy(u => u.Id)
-            .ToListAsync();
+        var employees = await (
+            from user in _db.Users
+            where !user.IsDeleted
+            join manager in _db.Users on user.ManagerCode equals manager.EmployeeCode into managers
+            from manager in managers.DefaultIfEmpty()
+            orderby user.Id
+            select new UserDirectoryDto
+            {
+                Id = user.Id,
+                EmployeeCode = user.EmployeeCode,
+                FullName = user.FullName,
+                DisplayName = user.DisplayName,
+                Email = user.Email,
+                Position = user.Position,
+                DepartmentId = user.DepartmentId,
+                DepartmentName = user.Department!.Name,
+                ManagerCode = manager == null ? user.ManagerCode : manager.EmployeeCode,
+                ManagerName = manager == null ? user.ManagerName : manager.FullName,
+                ManagerEmail = user.ManagerEmail,
+                IsActive = user.IsActive,
+                IsManager = user.IsActive && _db.Users.Any(report =>
+                    report.ManagerCode == user.EmployeeCode && report.IsActive && !report.IsDeleted),
+                Role = _roles.Administrators.Any(link => link.EmployeeCode == user.EmployeeCode)
+                    ? AccountRoles.Admin : null
+            }).ToListAsync(cancellationToken);
 
-        var result = new List<UserDto>();
-
-        foreach (var user in users)
-        {
-            result.Add(await ToDtoAsync(user));
-        }
-
-        return Ok(result);
+        return Ok(employees);
     }
 
     // Get employees assigned to the current user
@@ -49,7 +69,7 @@ public class UsersController : ControllerBase
     {
         var currentUser = await _db.Users.FindAsync(CurrentUserId);
 
-        if (currentUser == null || !currentUser.IsActive)
+        if (currentUser == null || !currentUser.IsActive || currentUser.IsDeleted)
         {
             return Unauthorized();
         }
@@ -81,20 +101,20 @@ public class UsersController : ControllerBase
     {
         var user = await _db.Users.FindAsync(id);
 
-        if (user == null)
+        if (user == null || user.IsDeleted)
         {
             return NotFound();
         }
 
         var currentUser = await _db.Users.FindAsync(CurrentUserId);
 
-        if (currentUser == null || !currentUser.IsActive)
+        if (currentUser == null || !currentUser.IsActive || currentUser.IsDeleted)
         {
             return Unauthorized();
         }
 
         bool allowed =
-            User.IsInRole("Admin") ||
+            User.IsInRole(AccountRoles.Admin) ||
             user.Id == currentUser.Id ||
             (user.ManagerCode == currentUser.EmployeeCode && user.IsActive);
 
@@ -108,9 +128,15 @@ public class UsersController : ControllerBase
 
     // Create employee - Admin only
     [HttpPost]
-    [Authorize(Roles = "Admin")]
-    public async Task<IActionResult> Create(CreateUserDto dto)
+    [Authorize(Roles = AccountRoles.Admin)]
+    public Task<IActionResult> Create(CreateUserDto dto, CancellationToken cancellationToken) =>
+        MutateAccountAsync(() => CreateAsync(dto, cancellationToken), cancellationToken);
+
+    private async Task<IActionResult> CreateAsync(CreateUserDto dto, CancellationToken cancellationToken)
     {
+        if (dto.Role is not (null or AccountRoles.Admin))
+            return InvalidRole();
+
         var employeeCode = dto.EmployeeCode.Trim();
         var email = dto.Email.Trim();
 
@@ -148,14 +174,9 @@ public class UsersController : ControllerBase
             manager = await _db.Users.FirstOrDefaultAsync(u =>
                 u.EmployeeCode == managerCode);
 
-            if (manager == null || !manager.IsActive)
+            if (manager == null || !manager.IsActive || manager.IsDeleted)
             {
                 return BadRequest("Invalid manager");
-            }
-
-            if (await IsAdminAsync(manager.EmployeeCode))
-            {
-                return BadRequest("Admin cannot be assigned as manager");
             }
         }
 
@@ -172,13 +193,15 @@ public class UsersController : ControllerBase
             ManagerName = manager?.FullName,
             ManagerEmail = manager?.Email,
 
-            IsActive = true
+            IsActive = true,
+            PasswordHash = null
         };
 
-        user.PasswordHash = _hasher.HashPassword(user, dto.Password);
-
         _db.Users.Add(user);
-        await _db.SaveChangesAsync();
+        if (dto.Role == AccountRoles.Admin)
+            AddAdminAssignment(user);
+
+        await _db.SaveChangesAsync(cancellationToken);
 
         return CreatedAtAction(
             nameof(GetById),
@@ -188,20 +211,27 @@ public class UsersController : ControllerBase
 
     // Update employee - Admin only
     [HttpPut("{id:int}")]
-    [Authorize(Roles = "Admin")]
-    public async Task<IActionResult> Update(int id, UpdateUserDto dto)
+    [Authorize(Roles = AccountRoles.Admin)]
+    public Task<IActionResult> Update(int id, UpdateUserDto dto, CancellationToken cancellationToken) =>
+        MutateAccountAsync(() => UpdateAsync(id, dto, cancellationToken), cancellationToken);
+
+    private async Task<IActionResult> UpdateAsync(int id, UpdateUserDto dto, CancellationToken cancellationToken)
     {
         var user = await _db.Users.FindAsync(id);
 
-        if (user == null)
+        if (user == null || user.IsDeleted)
         {
             return NotFound();
         }
 
-        if (await IsAdminAsync(user.EmployeeCode))
-        {
-            return BadRequest("Admin accounts cannot be modified here");
-        }
+        if (dto.Role is not (null or AccountRoles.Admin))
+            return InvalidRole();
+
+        var isActive = dto.IsActive ?? user.IsActive;
+        var statusChanged = user.IsActive != isActive;
+        if ((!isActive || (dto.HasRoleChange && dto.Role == null)) &&
+            await WouldLoseLastAdminAsync(user, cancellationToken))
+            return LastAdminConflict();
 
         var email = dto.Email.Trim();
 
@@ -229,35 +259,23 @@ public class UsersController : ControllerBase
             manager = await _db.Users.FirstOrDefaultAsync(u =>
                 u.EmployeeCode == managerCode);
 
-            if (manager == null || !manager.IsActive)
+            if (manager == null || ((!manager.IsActive || manager.IsDeleted) &&
+                manager.EmployeeCode != user.ManagerCode))
             {
                 return BadRequest("Invalid manager");
             }
 
-            if (await IsAdminAsync(manager.EmployeeCode))
+            var visited = new HashSet<int>();
+            User? ancestor = manager;
+
+            while (ancestor != null)
             {
-                return BadRequest("Admin cannot be assigned as manager");
-            }
-
-            var visited = new HashSet<string>();
-            string? nextManagerCode = manager.EmployeeCode;
-
-            while (nextManagerCode != null)
-            {
-                if (nextManagerCode == user.EmployeeCode)
-                {
+                if (ancestor.Id == user.Id || !visited.Add(ancestor.Id))
                     return BadRequest("Circular manager relationship");
-                }
 
-                if (!visited.Add(nextManagerCode))
-                {
-                    return BadRequest("Circular manager relationship");
-                }
-
-                var nextManager = await _db.Users.FirstOrDefaultAsync(u =>
-                    u.EmployeeCode == nextManagerCode);
-
-                nextManagerCode = nextManager?.ManagerCode;
+                var ancestorManagerCode = ancestor.ManagerCode;
+                ancestor = ancestorManagerCode == null ? null : await _db.Users.FirstOrDefaultAsync(
+                    u => u.EmployeeCode == ancestorManagerCode, cancellationToken);
             }
         }
 
@@ -271,10 +289,10 @@ public class UsersController : ControllerBase
         user.ManagerName = manager?.FullName;
         user.ManagerEmail = manager?.Email;
 
-        user.IsActive = dto.IsActive;
+        user.IsActive = isActive;
 
         var directReports = await _db.Users
-            .Where(u => u.ManagerCode == user.EmployeeCode)
+            .Where(u => u.ManagerCode == user.EmployeeCode && !u.IsDeleted)
             .ToListAsync();
 
         foreach (var employee in directReports)
@@ -283,49 +301,176 @@ public class UsersController : ControllerBase
             employee.ManagerEmail = user.Email;
         }
 
-        await _db.SaveChangesAsync();
+        var roleChanged = dto.HasRoleChange &&
+            await SetAdminAssignmentAsync(user, dto.Role == AccountRoles.Admin, cancellationToken);
+        await _db.SaveChangesAsync(cancellationToken);
+
+        if (statusChanged || roleChanged)
+            await RevokeSessionsAsync(user.Id, statusChanged ? (isActive ? "Account activated" : "Account deactivated") : "Role changed", cancellationToken);
 
         return Ok(await ToDtoAsync(user));
     }
 
-    // Deactivate employee - Admin only
+    [HttpPut("{id:int}/status")]
+    [Authorize(Roles = AccountRoles.Admin)]
+    public Task<IActionResult> ChangeStatus(int id, UpdateUserStatusDto dto, CancellationToken cancellationToken) =>
+        MutateAccountAsync(async () =>
+        {
+            var user = await _db.Users.FindAsync([id], cancellationToken);
+            if (user == null || user.IsDeleted)
+                return NotFound();
+
+            var isActive = dto.IsActive!.Value;
+            if (user.IsActive == isActive)
+                return NoContent();
+
+            if (!isActive && await WouldLoseLastAdminAsync(user, cancellationToken))
+                return LastAdminConflict();
+
+            user.IsActive = isActive;
+            await _db.SaveChangesAsync(cancellationToken);
+            await RevokeSessionsAsync(id, isActive ? "Account activated" : "Account deactivated", cancellationToken);
+            return NoContent();
+        }, cancellationToken);
+
     [HttpDelete("{id:int}")]
-    [Authorize(Roles = "Admin")]
-    public async Task<IActionResult> Deactivate(int id)         // soft delete
+    [Authorize(Roles = AccountRoles.Admin)]
+    public Task<IActionResult> Delete(int id, CancellationToken cancellationToken) =>
+        MutateAccountAsync(async () =>
+        {
+            var user = await _db.Users.FindAsync([id], cancellationToken);
+            if (user == null)
+                return NotFound();
+
+            if (user.IsDeleted)
+                return NoContent();
+
+            if (await WouldLoseLastAdminAsync(user, cancellationToken))
+                return LastAdminConflict();
+
+            user.IsDeleted = true;
+            user.IsActive = false;
+            user.DeletedAt = DateTime.UtcNow;
+            await _db.SaveChangesAsync(cancellationToken);
+            await RevokeSessionsAsync(id, "Soft deletion", cancellationToken);
+            return NoContent();
+        }, cancellationToken);
+
+    [HttpPut("{id:int}/role", Name = "Assign Role")]
+    [Authorize(Roles = AccountRoles.Admin)]
+    public Task<IActionResult> AssignRole(int id, CancellationToken cancellationToken) =>
+        ChangeRoleAsync(id, assign: true, cancellationToken);
+
+    [HttpDelete("{id:int}/role", Name = "Remove Role")]
+    [Authorize(Roles = AccountRoles.Admin)]
+    public Task<IActionResult> RemoveRole(int id, CancellationToken cancellationToken) =>
+        ChangeRoleAsync(id, assign: false, cancellationToken);
+
+    private Task<IActionResult> ChangeRoleAsync(int id, bool assign, CancellationToken cancellationToken) =>
+        MutateAccountAsync(async () =>
+        {
+            var user = await _db.Users.FindAsync([id], cancellationToken);
+            if (user == null || user.IsDeleted)
+                return NotFound();
+
+            if (!assign && await WouldLoseLastAdminAsync(user, cancellationToken))
+                return LastAdminConflict();
+
+            if (await SetAdminAssignmentAsync(user, assign, cancellationToken))
+            {
+                await _db.SaveChangesAsync(cancellationToken);
+                await RevokeSessionsAsync(id, "Role changed", cancellationToken);
+            }
+
+            return NoContent();
+        }, cancellationToken);
+
+    private async Task<bool> SetAdminAssignmentAsync(
+        User user, bool assign, CancellationToken cancellationToken)
     {
-        var user = await _db.Users.FindAsync(id);
+        var assignment = await _db.UsersRoles.FindAsync(
+            [user.EmployeeCode, AccountRoles.AdminRoleId], cancellationToken);
+        if (assign == (assignment != null))
+            return false;
 
-        if (user == null)
-        {
-            return NotFound();
-        }
+        if (assign)
+            AddAdminAssignment(user);
+        else
+            _db.UsersRoles.Remove(assignment!);
 
-        if (await IsAdminAsync(user.EmployeeCode))
-        {
-            return BadRequest("Admin accounts cannot be deactivated here");
-        }
-
-        user.IsActive = false;
-
-        await _db.SaveChangesAsync();
-
-        return NoContent();
+        return true;
     }
 
-    // Check Admin role from UsersRole table
-    private async Task<bool> IsAdminAsync(string employeeCode)
+    private void AddAdminAssignment(User user) =>
+        _db.UsersRoles.Add(new UsersRole
+        {
+            User = user,
+            EmployeeCode = user.EmployeeCode,
+            RoleId = AccountRoles.AdminRoleId
+        });
+
+    private IActionResult InvalidRole() =>
+        BadRequest(new { message = "Role must be Admin or null." });
+
+    private async Task<bool> WouldLoseLastAdminAsync(User user, CancellationToken cancellationToken)
     {
-        return await _db.UsersRoles.AnyAsync(ur =>
-            ur.EmployeeCode == employeeCode &&
-            ur.Role!.RoleName == "Admin");
+        if (!user.IsActive || user.IsDeleted || string.IsNullOrWhiteSpace(user.PasswordHash) ||
+            !await _roles.IsAdminAsync(user.EmployeeCode, cancellationToken))
+            return false;
+
+        return !await _roles.Administrators.AnyAsync(link =>
+            link.EmployeeCode != user.EmployeeCode && link.User!.IsActive && !link.User.IsDeleted &&
+            link.User.PasswordHash != null && link.User.PasswordHash.Trim() != "", cancellationToken);
+    }
+
+    private IActionResult LastAdminConflict() =>
+        Conflict(new { message = "The last active Admin with a password cannot lose administrative access." });
+
+    private async Task RevokeSessionsAsync(int id, string reason, CancellationToken cancellationToken)
+    {
+        _revocation = (id, reason);
+        await _db.Users.Where(user => user.Id == id).ExecuteUpdateAsync(setters =>
+            setters.SetProperty(user => user.TokenVersion, user => user.TokenVersion + 1), cancellationToken);
+    }
+
+    private async Task<IActionResult> MutateAccountAsync(
+        Func<Task<IActionResult>> mutation, CancellationToken cancellationToken)
+    {
+        await using var transaction = await _db.Database.BeginTransactionAsync(cancellationToken);
+        try
+        {
+            await _db.Database.ExecuteSqlRawAsync("""
+                DECLARE @result int;
+                EXEC @result = sys.sp_getapplock
+                    @Resource = N'PerformanceHub.AdministratorManagement',
+                    @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = 5000;
+                IF @result < 0 THROW 51001, 'Administrator management lock unavailable.', 1;
+                """, cancellationToken);
+        }
+        catch (Microsoft.Data.SqlClient.SqlException exception) when (exception.Number == 51001)
+        {
+            return Conflict(new { message = "Another administrator change is in progress. Try again." });
+        }
+
+        var actorId = CurrentUserId;
+        if (!int.TryParse(User.FindFirstValue(TokenService.TokenVersionClaim), out var tokenVersion) ||
+            !await _roles.Administrators.AnyAsync(link => link.User!.Id == actorId &&
+                link.User.IsActive && !link.User.IsDeleted && link.User.TokenVersion == tokenVersion, cancellationToken))
+            return Forbid();
+
+        var result = await mutation();
+        await transaction.CommitAsync(cancellationToken);
+        if (_revocation is { } change)
+            await _activity.RevokeAsync(change.Id, change.Reason);
+        return result;
     }
 
     // Convert User to UserDto
     private async Task<UserDto> ToDtoAsync(User user)
     {
-        bool isAdmin = await IsAdminAsync(user.EmployeeCode);
+        var role = await _roles.IsAdminAsync(user.EmployeeCode) ? AccountRoles.Admin : null;
 
-        bool isManager = user.IsActive && !isAdmin &&
+        bool isManager = user.IsActive &&
             await _db.Users.AnyAsync(u =>
                 u.ManagerCode == user.EmployeeCode &&
                 u.IsActive);
@@ -348,7 +493,7 @@ public class UsersController : ControllerBase
             IsActive = user.IsActive,
             IsManager = isManager,
 
-            Role = isAdmin ? "Admin" : "Employee"
+            Role = role
         };
     }
 }
