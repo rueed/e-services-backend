@@ -81,7 +81,8 @@ public class HistoryController : ControllerBase
         return entries.Select(e => new HistoryEntryDto
         {
             Id = e.Id,
-            CreatedAt = e.CreatedAt,
+            // stored in UTC: mark it, so the JSON ends with Z and the browser converts it
+            CreatedAt = DateTime.SpecifyKind(e.CreatedAt, DateTimeKind.Utc),
             Action = e.Action.ToString(),
             ObjectiveTitle = e.ObjectiveTitle,
             ActorName = actorNames.TryGetValue(e.ActorUserId, out var name) ? name : "Unknown",

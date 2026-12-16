@@ -43,7 +43,7 @@ public class EvaluationsController : ControllerBase
 
         var members = await _context.Users
             .Where(u => u.ManagerCode == managerCode && u.IsActive)
-            .Select(u => new { u.Id, u.FullName })
+            .Select(u => new { u.Id, u.FullName, u.Email })
             .ToListAsync();
 
         return Ok(members);
@@ -128,7 +128,9 @@ public class EvaluationsController : ControllerBase
         if (objective.Status != ObjectiveStatus.Approved)
             return BadRequest(new { title = "Only approved objectives can be evaluated" });
 
-        objective.SelfRating = dto.Rating;
+        if (objective.EvaluationStatus != EvaluationStatus.NotRated)
+            return BadRequest(new { title = "You already rated this objective" });
+
         objective.SelfRating = dto.Rating;
         objective.EvaluationStatus = EvaluationStatus.PendingManagerReview; 
 
@@ -214,6 +216,7 @@ public class EvaluationsController : ControllerBase
         {
             objective.ManagerRating = objective.SelfRating;
             objective.ManagerAccepted = true;
+            objective.ManagerComment = null; // an older re-evaluation comment no longer applies
             objective.EvaluationStatus = EvaluationStatus.Resolved;
 
             _context.HistoryEntries.Add(new HistoryEntry
