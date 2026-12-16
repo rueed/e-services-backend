@@ -22,6 +22,99 @@ namespace PerformanceApi.Migrations
 
             SqlServerModelBuilderExtensions.UseIdentityColumns(modelBuilder);
 
+            modelBuilder.Entity("PerformanceApi.Models.ActivityLog", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+
+                    b.Property<string>("ActivityType")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<string>("AttemptedIdentifierMasked")
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<string>("Details")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<string>("EmployeeCode")
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<string>("EmployeeName")
+                        .HasMaxLength(150)
+                        .HasColumnType("nvarchar(150)");
+
+                    b.Property<DateTime?>("ExpiresAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime>("OccurredAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Result")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<string>("ServiceName")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<Guid?>("SessionId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int?>("SessionVersion")
+                        .HasColumnType("int");
+
+                    b.Property<int?>("UserId")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SessionId")
+                        .IsUnique()
+                        .HasFilter("[SessionId] IS NOT NULL AND [ActivityType] IN ('Session Expired','Session Revoked')");
+
+                    b.HasIndex("UserId");
+
+                    b.HasIndex("ActivityType", "ExpiresAt");
+
+                    b.HasIndex("EmployeeCode", "OccurredAt");
+
+                    b.HasIndex("OccurredAt", "Id");
+
+                    b.HasIndex("SessionId", "ActivityType")
+                        .IsUnique()
+                        .HasFilter("[SessionId] IS NOT NULL AND [ActivityType] IN ('Login Success','Logout')");
+
+                    b.HasIndex("SessionId", "OccurredAt");
+
+                    b.ToTable("ActivityLogs");
+                });
+
+            modelBuilder.Entity("PerformanceApi.Models.ConfiguredService", b =>
+                {
+                    b.Property<string>("Name")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)")
+                        .UseCollation("Latin1_General_100_CI_AS");
+
+                    b.Property<bool>("IsEnabled")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bit")
+                        .HasDefaultValue(true);
+
+                    b.HasKey("Name");
+
+                    b.ToTable("ServiceCatalog", "dbo");
+                });
+
             modelBuilder.Entity("PerformanceApi.Models.Department", b =>
                 {
                     b.Property<int>("Id")
@@ -137,6 +230,50 @@ namespace PerformanceApi.Migrations
                     b.ToTable("Objectives");
                 });
 
+            modelBuilder.Entity("PerformanceApi.Models.PasswordSetupToken", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<int>("AttemptCount")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int")
+                        .HasDefaultValue(0);
+
+                    b.Property<DateTime?>("ConsumedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime>("ExpiresAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<bool>("IsVerified")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bit")
+                        .HasDefaultValue(false);
+
+                    b.Property<string>("OtpHash")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<int>("UserId")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime?>("VerifiedAt")
+                        .HasColumnType("datetime2");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("PasswordSetupTokens");
+                });
+
             modelBuilder.Entity("PerformanceApi.Models.RoleEntity", b =>
                 {
                     b.Property<int>("RoleId")
@@ -148,14 +285,18 @@ namespace PerformanceApi.Migrations
                     b.Property<string>("RoleName")
                         .IsRequired()
                         .HasMaxLength(50)
-                        .HasColumnType("nvarchar(50)");
+                        .HasColumnType("nvarchar(50)")
+                        .UseCollation("Latin1_General_100_CI_AS");
 
                     b.HasKey("RoleId");
 
                     b.HasIndex("RoleName")
                         .IsUnique();
 
-                    b.ToTable("Role", (string)null);
+                    b.ToTable("Role", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_Role_AdminOnly", "[RoleId] = 1 AND [RoleName] COLLATE Latin1_General_100_BIN2 = N'Admin' AND DATALENGTH([RoleName]) = 10");
+                        });
 
                     b.HasData(
                         new
@@ -202,6 +343,9 @@ namespace PerformanceApi.Migrations
 
                     SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
 
+                    b.Property<DateTime?>("DeletedAt")
+                        .HasColumnType("datetime2");
+
                     b.Property<int>("DepartmentId")
                         .HasColumnType("int");
 
@@ -228,6 +372,11 @@ namespace PerformanceApi.Migrations
                     b.Property<bool>("IsActive")
                         .HasColumnType("bit");
 
+                    b.Property<bool>("IsDeleted")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bit")
+                        .HasDefaultValue(false);
+
                     b.Property<string>("ManagerCode")
                         .HasMaxLength(50)
                         .HasColumnType("nvarchar(50)");
@@ -248,6 +397,11 @@ namespace PerformanceApi.Migrations
                         .HasMaxLength(150)
                         .HasColumnType("nvarchar(150)");
 
+                    b.Property<int>("TokenVersion")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int")
+                        .HasDefaultValue(0);
+
                     b.HasKey("Id");
 
                     b.HasIndex("DepartmentId");
@@ -257,7 +411,10 @@ namespace PerformanceApi.Migrations
 
                     b.HasIndex("ManagerCode");
 
-                    b.ToTable("Users");
+                    b.ToTable("Users", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_Users_DeletionState", "([IsDeleted] = 0 AND [DeletedAt] IS NULL) OR ([IsDeleted] = 1 AND [IsActive] = 0 AND [DeletedAt] IS NOT NULL)");
+                        });
                 });
 
             modelBuilder.Entity("PerformanceApi.Models.UsersRole", b =>
@@ -473,6 +630,25 @@ namespace PerformanceApi.Migrations
                         .IsUnique();
 
                     b.ToTable("TimesheetEntry");
+                });
+
+            modelBuilder.Entity("PerformanceApi.Models.ActivityLog", b =>
+                {
+                    b.HasOne("PerformanceApi.Models.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.NoAction);
+                });
+
+            modelBuilder.Entity("PerformanceApi.Models.PasswordSetupToken", b =>
+                {
+                    b.HasOne("PerformanceApi.Models.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("User");
                 });
 
             modelBuilder.Entity("PerformanceApi.Models.ServicesPermission", b =>

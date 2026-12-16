@@ -7,7 +7,7 @@ using System.Security.Claims;
 
 namespace TimeSheetSystem.Controllers
 {
-    [Authorize]
+    [Authorize(Policy = ServiceEnabledRequirement.TimesheetPolicy)]
 [ApiController]
 [Route("api/timesheet")]
 public class TimeSheetController : ControllerBase

@@ -1,6 +1,7 @@
 ﻿using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using PerformanceApi.Authorization;
 using PerformanceApi.Data;
 using PerformanceApi.Dtos;
 using PerformanceApi.Models;
@@ -9,7 +10,7 @@ namespace PerformanceApi.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
-[Authorize]
+[Authorize(Policy = ServiceEnabledRequirement.PerformancePolicy)]
 public class EvaluationsController : ControllerBase
 {
     private readonly AppDbContext _context;

@@ -218,7 +218,7 @@ public class PasswordSetupController : ControllerBase
         int updatedUsers = await _db.Users
             .Where(u =>
                 u.Id == user.Id &&
-                u.IsActive &&
+                u.IsActive && !u.IsDeleted &&
                 (u.PasswordHash == null || u.PasswordHash == ""))
             .ExecuteUpdateAsync(setters => setters
                 .SetProperty(u => u.PasswordHash, passwordHash));

@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
 using PerformanceApi.Data;
+using PerformanceApi.Services;
 
 namespace PerformanceApi.Authorization;
 
@@ -10,7 +11,7 @@ public sealed record ServiceSubmissionRequirement(string Service) : IAuthorizati
     public const string TimesheetPolicy = "SubmitTimesheet";
 }
 
-public sealed class ServiceSubmissionHandler(AppDbContext db) : AuthorizationHandler<ServiceSubmissionRequirement>
+public sealed class ServiceSubmissionHandler(AppDbContext db, AccountRoles roles) : AuthorizationHandler<ServiceSubmissionRequirement>
 {
     protected override async Task HandleRequirementAsync(
         AuthorizationHandlerContext context, ServiceSubmissionRequirement requirement)
@@ -19,11 +20,10 @@ public sealed class ServiceSubmissionHandler(AppDbContext db) : AuthorizationHan
             return;
 
         var cancellationToken = (context.Resource as HttpContext)?.RequestAborted ?? CancellationToken.None;
-        var allowed = await db.Users.AnyAsync(user => user.Id == userId && user.IsActive &&
-            !db.ServicesPermissions.Any(permission => permission.EmployeeCode == user.EmployeeCode &&
-                permission.Service == requirement.Service && !permission.IsAllowed), cancellationToken);
+        var employeeCode = await db.Users.Where(user => user.Id == userId && user.IsActive)
+            .Select(user => user.EmployeeCode).SingleOrDefaultAsync(cancellationToken);
 
-        if (allowed)
+        if (employeeCode != null && await roles.CanSubmitAsync(employeeCode, requirement.Service, cancellationToken))
             context.Succeed(requirement);
     }
 }

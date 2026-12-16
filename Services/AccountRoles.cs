@@ -8,45 +8,45 @@ namespace PerformanceApi.Services;
 
 public sealed class AccountRoles(AppDbContext db)
 {
-    public const string SuperAdmin = "SuperAdmin";
     public const string Admin = "Admin";
-    public const string ServicesAdmin = "ServicesAdmin";
-    public const string ServiceManagementRoles = Admin + "," + ServicesAdmin;
-    public const string Employee = "Employee";
+    public const int AdminRoleId = 1;
+    public const string RoleNameCollation = "Latin1_General_100_CI_AS";
 
     public IQueryable<UsersRole> Administrators =>
-        db.UsersRoles.Where(link => link.Role!.RoleName == SuperAdmin ||
-            link.Role.RoleName == Admin || link.Role.RoleName == ServicesAdmin);
+        db.UsersRoles.Where(link => link.RoleId == AdminRoleId);
 
-    public Task<string?> GetActiveRoleAsync(int userId, CancellationToken cancellationToken = default) =>
-        db.Users.Where(user => user.Id == userId && user.IsActive)
-            .Select(user => db.UsersRoles.Any(link => link.EmployeeCode == user.EmployeeCode && link.Role!.RoleName == SuperAdmin)
-                ? SuperAdmin
-                : db.UsersRoles.Any(link => link.EmployeeCode == user.EmployeeCode && link.Role!.RoleName == Admin)
-                    ? Admin
-                    : db.UsersRoles.Any(link => link.EmployeeCode == user.EmployeeCode && link.Role!.RoleName == ServicesAdmin)
-                        ? ServicesAdmin
-                        : Employee)
-            .SingleOrDefaultAsync(cancellationToken);
+    public Task<bool> IsAdminAsync(string employeeCode, CancellationToken cancellationToken = default) =>
+        Administrators.AnyAsync(link => link.EmployeeCode == employeeCode, cancellationToken);
+
+    public async Task<bool> CanSubmitAsync(string employeeCode, string service, CancellationToken cancellationToken = default)
+    {
+        return !await db.ServicesPermissions.AnyAsync(permission =>
+            permission.EmployeeCode == employeeCode && permission.Service == service &&
+            !permission.IsAllowed, cancellationToken);
+    }
 
     public async Task ValidateSessionAsync(TokenValidatedContext context)
     {
-        if (context.Principal?.Identity is not ClaimsIdentity identity ||
-            !int.TryParse(identity.FindFirst("userId")?.Value, out var userId))
+        var principal = context.Principal;
+        if (principal == null ||
+            !int.TryParse(principal.FindFirstValue("userId"), out var userId) ||
+            !int.TryParse(principal.FindFirstValue(TokenService.TokenVersionClaim), out var tokenVersion))
         {
-            context.Fail("Invalid account identity.");
+            context.Fail("Invalid account identity or token version.");
             return;
         }
 
-        var role = await GetActiveRoleAsync(userId, context.HttpContext.RequestAborted);
-        if (role is null || !string.Equals(identity.FindFirst("role")?.Value, role, StringComparison.Ordinal))
-        {
-            context.Fail("The account or its role has changed. Sign in again.");
-            return;
-        }
+        var account = await db.Users.Where(user =>
+                user.Id == userId && user.IsActive && !user.IsDeleted && user.TokenVersion == tokenVersion)
+            .Select(user => new
+            {
+                IsAdmin = Administrators.Any(link => link.EmployeeCode == user.EmployeeCode)
+            })
+            .SingleOrDefaultAsync(context.HttpContext.RequestAborted);
 
-        // Existing Admin-only endpoints also authorize SuperAdmin.
-        if (role == SuperAdmin)
-            identity.AddClaim(new Claim(identity.RoleClaimType, Admin));
+        var expectedRole = account?.IsAdmin == true ? Admin : null;
+        var roles = principal.FindAll("role").Select(claim => claim.Value).ToArray();
+        if (account == null || !roles.SequenceEqual(expectedRole == null ? [] : new[] { expectedRole }))
+            context.Fail("The account or session has changed. Sign in again.");
     }
 }

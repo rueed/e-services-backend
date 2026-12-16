@@ -1,4 +1,5 @@
 ﻿using System.ComponentModel.DataAnnotations;
+using System.Text.Json.Serialization;
 
 namespace PerformanceApi.Dtos;
 
@@ -22,5 +23,20 @@ public class UpdateUserDto
     [MaxLength(50)]
     public string? ManagerCode { get; set; }
 
-    public bool IsActive { get; set; } = true;
+    public bool? IsActive { get; set; }
+
+    private string? _role;
+
+    public string? Role
+    {
+        get => _role;
+        set
+        {
+            _role = value;
+            HasRoleChange = true;
+        }
+    }
+
+    [JsonIgnore]
+    public bool HasRoleChange { get; private set; }
 }

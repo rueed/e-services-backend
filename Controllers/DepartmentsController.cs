@@ -4,6 +4,8 @@ using Microsoft.EntityFrameworkCore;
 using PerformanceApi.Data;
 using PerformanceApi.Models;
 
+using PerformanceApi.Services;
+
 namespace PerformanceApi.Controllers;
 
 [ApiController]
@@ -11,6 +13,8 @@ namespace PerformanceApi.Controllers;
 [Authorize]
 public class DepartmentsController : ControllerBase
 {
+    private const int MaxNameLength = 100;
+    private const string NameCollation = "Latin1_General_100_CI_AS";
     private readonly AppDbContext _db;
 
     public DepartmentsController(AppDbContext db)
@@ -29,19 +33,22 @@ public class DepartmentsController : ControllerBase
 
     // 2. Admin: Create a department
     [HttpPost]
-    [Authorize(Roles = "Admin")]
-    public async Task<IActionResult> Create(Department department)
+    [Authorize(Roles = AccountRoles.Admin)]
+    public async Task<IActionResult> Create(Department request)
     {
-        if (string.IsNullOrWhiteSpace(department.Name))
-            return BadRequest("Department name is required");
+        var name = request.Name?.Trim();
+        if (string.IsNullOrEmpty(name) || name.Length > MaxNameLength)
+            return BadRequest($"Department name must be between 1 and {MaxNameLength} characters.");
 
-        department.Name = department.Name.Trim();
-
-        if (await _db.Departments.AnyAsync(d => d.Name == department.Name))
+        await using var transaction = await _db.Database.BeginTransactionAsync();
+        await LockDepartmentNamesAsync();
+        if (await _db.Departments.AnyAsync(d => EF.Functions.Collate(d.Name, NameCollation) == name))
             return BadRequest("Department already exists");
 
+        var department = new Department { Name = name };
         _db.Departments.Add(department);
         await _db.SaveChangesAsync();
+        await transaction.CommitAsync();
 
         return CreatedAtAction(
             nameof(GetAll),
@@ -51,21 +58,22 @@ public class DepartmentsController : ControllerBase
 
     // 3. HR: Update a department
     [HttpPut("{id:int}")]
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = AccountRoles.Admin)]
     public async Task<IActionResult> Update(int id, Department updated)
     {
+        await using var transaction = await _db.Database.BeginTransactionAsync();
+        await LockDepartmentNamesAsync();
         var department = await _db.Departments.FindAsync(id);
 
         if (department == null)
             return NotFound();
 
-        if (string.IsNullOrWhiteSpace(updated.Name))
-            return BadRequest("Department name is required");
-
-        var name = updated.Name.Trim();
+        var name = updated.Name?.Trim();
+        if (string.IsNullOrEmpty(name) || name.Length > MaxNameLength)
+            return BadRequest($"Department name must be between 1 and {MaxNameLength} characters.");
 
         if (await _db.Departments.AnyAsync(d =>
-            d.Name == name && d.Id != id))
+            d.Id != id && EF.Functions.Collate(d.Name, NameCollation) == name))
         {
             return BadRequest("Department already exists");
         }
@@ -73,7 +81,15 @@ public class DepartmentsController : ControllerBase
         department.Name = name;
 
         await _db.SaveChangesAsync();
+        await transaction.CommitAsync();
 
         return Ok(department);
     }
+
+    // Serialize creates and renames so they cannot both claim the same name.
+    private Task LockDepartmentNamesAsync() => _db.Database.ExecuteSqlRawAsync(
+        "DECLARE @result int; EXEC @result = sys.sp_getapplock " +
+        "@Resource = N'PerformanceHub.DepartmentNames', @LockMode = 'Exclusive', " +
+        "@LockOwner = 'Transaction', @LockTimeout = 5000; " +
+        "IF @result < 0 THROW 51003, 'Department name lock unavailable.', 1;");
 }

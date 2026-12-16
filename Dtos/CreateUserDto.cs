@@ -26,4 +26,6 @@ public class CreateUserDto
 
     [MaxLength(50)]
     public string? ManagerCode { get; set; }
+
+    public string? Role { get; set; }
 }

@@ -1,5 +1,6 @@
 ﻿using System.Security.Claims;
 using System.Text;
+using System.Globalization;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
 using PerformanceApi.Models;
@@ -8,6 +9,8 @@ namespace PerformanceApi.Services;
 
 public class TokenService
 {
+    public const string TokenVersionClaim = "tokenVersion";
+
     private readonly IConfiguration _config;
 
     public TokenService(IConfiguration config)
@@ -15,21 +18,28 @@ public class TokenService
         _config = config;
     }
 
-    public string CreateToken(User user, string role)
+    public (string Token, Guid SessionId, DateTime ExpiresAt) CreateToken(User user, string? role)
     {
         var key = new SymmetricSecurityKey(
             Encoding.UTF8.GetBytes(_config["Jwt:Key"]!));
 
+        var sessionId = Guid.NewGuid();
+        var expires = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.AddHours(8).ToUnixTimeSeconds()).UtcDateTime;
+        var identity = new ClaimsIdentity(new[]
+        {
+            new Claim("jti", sessionId.ToString()),
+            new Claim("userId", user.Id.ToString()),
+            new Claim("departmentId", user.DepartmentId.ToString()),
+            new Claim(TokenVersionClaim, user.TokenVersion.ToString(CultureInfo.InvariantCulture), ClaimValueTypes.Integer32)
+        });
+        if (role != null)
+            identity.AddClaim(new Claim("role", role));
+
         var descriptor = new SecurityTokenDescriptor
         {
-            Subject = new ClaimsIdentity(new[]
-            {
-                new Claim("userId", user.Id.ToString()),
-                new Claim("role", role),
-                new Claim("departmentId", user.DepartmentId.ToString())
-            }),
+            Subject = identity,
 
-            Expires = DateTime.UtcNow.AddHours(8),
+            Expires = expires,
 
             Issuer = _config["Jwt:Issuer"],
 
@@ -40,6 +50,6 @@ public class TokenService
                 SecurityAlgorithms.HmacSha256)
         };
 
-        return new JsonWebTokenHandler().CreateToken(descriptor);
+        return (new JsonWebTokenHandler().CreateToken(descriptor), sessionId, expires);
     }
 }

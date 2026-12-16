@@ -23,7 +23,7 @@ public class ManagerHandler : AuthorizationHandler<ManagerRequirement>
         if (!int.TryParse(value, out var userId)) return;
 
         var myCode = await _db.Users
-            .Where(u => u.Id == userId)
+            .Where(u => u.Id == userId && u.IsActive)
             .Select(u => u.EmployeeCode)
             .FirstOrDefaultAsync();
 

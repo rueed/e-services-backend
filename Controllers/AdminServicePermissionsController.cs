@@ -11,13 +11,12 @@ namespace PerformanceApi.Controllers;
 
 [ApiController]
 [Route("api/admin/service-permissions")]
-[Authorize(Roles = AccountRoles.ServiceManagementRoles)]
+[Authorize(Roles = AccountRoles.Admin)]
 public class AdminServicePermissionsController : ControllerBase
 {
     private readonly AppDbContext _db;
     private readonly AccountRoles _roles;
     private static readonly string[] BuiltInServices = ["Performance", "Timesheet"];
-    private const string CatalogRoles = AccountRoles.SuperAdmin + "," + AccountRoles.ServicesAdmin;
     private const string CatalogUnavailable = "The service catalog has not been provisioned.";
 
     public AdminServicePermissionsController(AppDbContext db, AccountRoles roles)
@@ -27,14 +26,12 @@ public class AdminServicePermissionsController : ControllerBase
     }
 
     [HttpGet]
-    [Authorize(Roles = CatalogRoles)]
     public async Task<IActionResult> List(CancellationToken cancellationToken)
     {
         var configured = await ReadCatalogAsync(cancellationToken);
         var services = BuiltInServices.Concat(configured ?? []).ToArray();
-        var assignments = _roles.Administrators;
         var employees = await _db.Users
-            .Where(user => !assignments.Any(link => link.EmployeeCode == user.EmployeeCode))
+            .Where(user => !user.IsDeleted)
             .OrderBy(user => user.FullName).ThenBy(user => user.Id)
             .Select(user => new
             {
@@ -49,10 +46,10 @@ public class AdminServicePermissionsController : ControllerBase
 
         var directory = employees.Select(employee =>
         {
-            var overrides = employee.permissions.ToDictionary(
-                permission => permission.Service, permission => permission.IsAllowed, StringComparer.OrdinalIgnoreCase);
-            var allowedServices = services.Where(service =>
-                overrides.TryGetValue(service, out var allowed) ? allowed : BuiltInServices.Contains(service)).ToArray();
+            var overrides = employee.permissions.ToLookup(permission => permission.Service, StringComparer.OrdinalIgnoreCase);
+            var allowedServices = services.Where(service => BuiltInServices.Contains(service)
+                ? overrides[service].FirstOrDefault()?.IsAllowed ?? true
+                : overrides[service].Any(permission => permission.IsAllowed)).ToArray();
             return new
             {
                 employee.EmployeeCode, employee.FullName, employee.Position, employee.IsActive,
@@ -66,7 +63,6 @@ public class AdminServicePermissionsController : ControllerBase
     }
 
     [HttpPost]
-    [Authorize(Roles = CatalogRoles)]
     public async Task<IActionResult> CreateService(CreateServiceDto dto, CancellationToken cancellationToken)
     {
         var name = dto.Name.Trim();
@@ -100,26 +96,16 @@ public class AdminServicePermissionsController : ControllerBase
     public async Task<IActionResult> GetPermissions(string employeeCode)
     {
         var user = await _db.Users
-            .FirstOrDefaultAsync(u => u.EmployeeCode == employeeCode);
+            .FirstOrDefaultAsync(u => u.EmployeeCode == employeeCode && !u.IsDeleted);
 
         if (user == null)
             return NotFound("Employee not found");
 
-        if (User.IsInRole(AccountRoles.ServicesAdmin) &&
-            await _roles.Administrators.AnyAsync(link => link.EmployeeCode == user.EmployeeCode))
-            return Forbid();
-
-        var permissions = await _db.ServicesPermissions
-            .Where(p => p.EmployeeCode == employeeCode)
-            .ToListAsync();
-
         return Ok(new
         {
             employeeCode = user.EmployeeCode,
-            performance = permissions
-                .FirstOrDefault(p => p.Service == "Performance")?.IsAllowed ?? true,
-            timesheet = permissions
-                .FirstOrDefault(p => p.Service == "Timesheet")?.IsAllowed ?? true
+            performance = await _roles.CanSubmitAsync(user.EmployeeCode, "Performance"),
+            timesheet = await _roles.CanSubmitAsync(user.EmployeeCode, "Timesheet")
         });
     }
 
@@ -129,22 +115,15 @@ public class AdminServicePermissionsController : ControllerBase
         UpdateServicePermissionDto dto)
     {
         var user = await _db.Users
-            .FirstOrDefaultAsync(u => u.EmployeeCode == employeeCode);
+            .FirstOrDefaultAsync(u => u.EmployeeCode == employeeCode && !u.IsDeleted);
 
         if (user == null)
             return NotFound("Employee not found");
-
-        if (!User.IsInRole(AccountRoles.SuperAdmin) &&
-            await _roles.Administrators.AnyAsync(link => link.EmployeeCode == user.EmployeeCode))
-            return Forbid();
 
         var requestedName = dto.Service.Trim();
         var service = BuiltInServices.FirstOrDefault(name => name.Equals(requestedName, StringComparison.OrdinalIgnoreCase));
         if (service == null)
         {
-            if (!User.IsInRole(AccountRoles.SuperAdmin) && !User.IsInRole(AccountRoles.ServicesAdmin))
-                return Forbid();
-
             var configured = await ReadCatalogAsync(HttpContext.RequestAborted);
             if (configured == null)
                 return Conflict(new { message = CatalogUnavailable });
@@ -152,6 +131,9 @@ public class AdminServicePermissionsController : ControllerBase
             service = configured.FirstOrDefault(name => name.Equals(requestedName, StringComparison.OrdinalIgnoreCase));
             if (service == null)
                 return BadRequest("Invalid service");
+
+            return await UpdateCustomPermissionAsync(user.EmployeeCode, service, dto.IsAllowed!.Value,
+                HttpContext.RequestAborted);
         }
 
         var permission = await _db.ServicesPermissions
@@ -185,11 +167,49 @@ public class AdminServicePermissionsController : ControllerBase
         });
     }
 
+    private async Task<IActionResult> UpdateCustomPermissionAsync(
+        string employeeCode, string service, bool isAllowed, CancellationToken cancellationToken)
+    {
+        await using var transaction = await _db.Database.BeginTransactionAsync(cancellationToken);
+        // Serialize custom permission writes so concurrent grants cannot both insert the same pair.
+        await _db.Database.ExecuteSqlRawAsync(
+            "DECLARE @result int; EXEC @result = sys.sp_getapplock " +
+            "@Resource = N'PerformanceHub.CustomServicePermissions', @LockMode = 'Exclusive', " +
+            "@LockOwner = 'Transaction', @LockTimeout = 5000; " +
+            "IF @result < 0 THROW 51002, 'Custom service permission lock unavailable.', 1;",
+            cancellationToken);
+
+        var matching = _db.ServicesPermissions.Where(permission =>
+            permission.EmployeeCode == employeeCode &&
+            permission.Service != "Performance" && permission.Service != "Timesheet" &&
+            EF.Functions.Collate(permission.Service, "Latin1_General_100_CI_AS") == service);
+
+        if (isAllowed)
+        {
+            var permission = await matching.OrderByDescending(row => row.IsAllowed)
+                .ThenBy(row => row.Id).FirstOrDefaultAsync(cancellationToken);
+            if (permission == null)
+                _db.ServicesPermissions.Add(new ServicesPermission { EmployeeCode = employeeCode, Service = service, IsAllowed = true });
+            else
+                permission.IsAllowed = true;
+
+            await _db.SaveChangesAsync(cancellationToken);
+        }
+        else
+        {
+            await matching.ExecuteDeleteAsync(cancellationToken);
+        }
+
+        await transaction.CommitAsync(cancellationToken);
+        return Ok(new { employeeCode, service, isAllowed });
+    }
+
     private async Task<string[]?> ReadCatalogAsync(CancellationToken cancellationToken)
     {
         try
         {
-            return await _db.ConfiguredServices.OrderBy(service => service.Name)
+            return await _db.ConfiguredServices.Where(service => service.Name != "Performance" && service.Name != "Timesheet")
+                .OrderBy(service => service.Name)
                 .Select(service => service.Name).ToArrayAsync(cancellationToken);
         }
         catch (SqlException exception) when (exception.Number == 208)

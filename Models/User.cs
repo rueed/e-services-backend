@@ -14,6 +14,7 @@ public class User
 
     // Authentication
     public string? PasswordHash { get; set; }
+    public int TokenVersion { get; set; }
 
 
 
@@ -30,4 +31,6 @@ public class User
 
     // Account Status
     public bool IsActive { get; set; } = true;
+    public bool IsDeleted { get; set; }
+    public DateTime? DeletedAt { get; set; }
 }

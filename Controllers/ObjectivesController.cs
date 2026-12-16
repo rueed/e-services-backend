@@ -9,7 +9,7 @@ namespace PerformanceApi.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
-[Authorize]
+[Authorize(Policy = ServiceEnabledRequirement.PerformancePolicy)]
 public class ObjectivesController : ControllerBase
 {
     private readonly AppDbContext _context;

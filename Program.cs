@@ -30,11 +30,15 @@ builder.Services.AddCors(options =>
 
 // One database for the whole project. The connection string lives in
 // appsettings.Development.json (never committed).
-builder.Services.AddDbContext<AppDbContext>(options =>
+builder.Services.AddDbContextFactory<AppDbContext>(options =>
     options.UseSqlServer(builder.Configuration.GetConnectionString("DefaultConnection")));
 builder.Services.AddScoped<TokenService>();
+builder.Services.AddScoped<ActivityLogService>();
+builder.Services.AddHostedService<SessionExpiryWorker>();
 builder.Services.AddScoped<AccountRoles>();
 builder.Services.AddSingleton<EmailService>();
+
+
 builder.Services.AddSingleton<OtpEmailQueue>();
 builder.Services.AddHostedService(services => services.GetRequiredService<OtpEmailQueue>());
 builder.Services.AddScoped<OtpService>();
@@ -77,8 +81,13 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
 
 builder.Services.AddScoped<IAuthorizationHandler, PerformanceApi.Authorization.ManagerHandler>();
 builder.Services.AddScoped<IAuthorizationHandler, ServiceSubmissionHandler>();
+builder.Services.AddScoped<IAuthorizationHandler, ServiceEnabledHandler>();
 builder.Services.AddAuthorization(options =>
 {
+    options.AddPolicy(ServiceEnabledRequirement.PerformancePolicy, policy =>
+        policy.RequireAuthenticatedUser().AddRequirements(new ServiceEnabledRequirement("Performance")));
+    options.AddPolicy(ServiceEnabledRequirement.TimesheetPolicy, policy =>
+        policy.RequireAuthenticatedUser().AddRequirements(new ServiceEnabledRequirement("Timesheet")));
     options.AddPolicy("Manager", policy =>
         policy.RequireAuthenticatedUser()
               .AddRequirements(new PerformanceApi.Authorization.ManagerRequirement()));
@@ -92,7 +101,7 @@ builder.Services.AddSwaggerGen();
 
 var app = builder.Build();   // هون بنبني الابلكيشن من البيلدر
 
-if (app.Environment.IsDevelopment())
+if (app.Environment.IsDevelopment() && !builder.Configuration.GetValue<bool>("Development:SkipDatabaseSeeding"))
 {
     using var scope = app.Services.CreateScope();
     var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
