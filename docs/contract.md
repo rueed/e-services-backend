@@ -82,12 +82,13 @@ Backend settings go in `appsettings.Development.json` (git-ignored):
 | `userId` | the user's Id |
 | `departmentId` | the user's department Id |
 | `tokenVersion` | must match `User.TokenVersion` |
-| `jti` | session Id, used by the activity log |
+| `jti` | session Id (a non-empty GUID), used for logout and the activity log |
 | `role` | `Admin`, or absent |
 
-- Header: `Authorization: Bearer <token>`. Lifetime: 8 hours.
-- Every request checks the token against the database. It is rejected (401) if the user is inactive or deleted, or if the token version or role has changed.
-- Logout, status changes, role changes and deletion increase `TokenVersion`, which ends **all** of that user's sessions.
+- Header: `Authorization: Bearer <token>`. Lifetime: exactly 8 hours, with no grace period.
+- Every request checks the token against the database. It is rejected (401) if the user is inactive or deleted, if the token version or role has changed, or if the session was logged out.
+- Logout ends only the **current** session by adding its `jti` to `RevokedSessions`. Other devices stay logged in.
+- Status changes, role changes and deletion increase `TokenVersion`, which ends **all** of that user's sessions.
 - Manager status is not in the token. Read `isManager` from `/auth/me` or the login response.
 - Controllers must take the current user from the token, never from a user id sent by the client.
 
@@ -143,6 +144,9 @@ Seeded in Development when the `Users` table is empty. Password for all: `Demo@1
 
 ### PasswordSetupToken
 `Id`, `UserId`, `OtpHash`, `CreatedAt`, `ExpiresAt`, `AttemptCount`, `IsVerified`, `VerifiedAt`, `ConsumedAt`.
+
+### RevokedSession
+`SessionId` (PK, the token's `jti`), `UserId`, `RevokedAt`, `ExpiresAt`. One row per logged-out session.
 
 ### Objective
 | Field | Type | Notes |
@@ -235,7 +239,7 @@ All routes start with `/api`. "Logged in" means any active user. "Manager" endpo
 | Method | Route | Access | Purpose |
 |---|---|---|---|
 | POST | `/auth/login` | public | `{ email, password }`, returns `{ token, user }` |
-| POST | `/auth/logout` | logged in | ends all of the user's sessions |
+| POST | `/auth/logout` | logged in | ends the current session only; 204, or 401 if it already ended |
 | GET | `/auth/me` | logged in | current user |
 | POST | `/auth/password-setup/request-otp` | public | `{ email }` |
 | POST | `/auth/password-setup/verify-otp` | public | `{ email, otp }`, returns `{ message, verificationGrant }` |
