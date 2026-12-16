@@ -1,14 +1,62 @@
-﻿using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Identity;
 using PerformanceApi.Models;
 
 namespace PerformanceApi.Data;
 
+// Demo data for Development. Runs only when the Users table is empty.
+// Password for every account: Demo@123 (except hani@demo.com, who has none yet).
+//
+// Every objective goes through the Batch class at the bottom, which follows the same steps as
+// ObjectivesController and EvaluationsController. That keeps the status, ratings, comments and
+// History of each employee consistent with each other.
+//
+//   Account             Case
+//   ------------------  ------------------------------------------------------------------
+//   ceo@demo.com        Manager of the managers, no manager of their own, no objectives
+//   admin@demo.com      The only Admin, also a manager. Objectives approved, not rated yet
+//   manager@demo.com    Engineering manager. Evaluation finished, approved as is
+//   sara@demo.com       Marketing manager. Rated, waiting for the CEO's review
+//   ziad@demo.com       Sales manager. Re-evaluated by the CEO, has to respond
+//
+//   Objectives
+//   sami@demo.com       Nothing written yet
+//   dana@demo.com       2 drafts (one more is needed to submit)
+//   nadia@demo.com      4 drafts, ready to submit
+//   omar@demo.com       Waiting for approval, first time
+//   tariq@demo.com      Rejected, edited and sent again: waiting for approval
+//   reem@demo.com       Waiting for approval, 5 objectives, just sent
+//   rola@demo.com       Waiting for approval, the manager is the Admin
+//   lina@demo.com       Rejected, has to edit and resubmit
+//   adam@demo.com       Rejected twice
+//
+//   Evaluations (objectives approved)
+//   huda@demo.com       Not rated yet
+//   hadi@demo.com       Not rated yet: late, due today, due soon and not started objectives
+//   maya@demo.com       Rated, waiting for the manager's review
+//   khaled@demo.com     Re-evaluated, has to sign off or ask for review
+//   rana@demo.com       Asked for another review, back with the manager
+//   fadi@demo.com       Re-evaluated a second time, has to respond again
+//   noor@demo.com       Finished: approved as is
+//   yazan@demo.com      Finished: re-evaluated, then signed off
+//   salma@demo.com      Finished: asked for a review, then the manager accepted the rating
+//   basel@demo.com      Finished: every step (rejected, resubmitted, two reviews), low ratings
+//
+//   Accounts
+//   hani@demo.com       No password yet (first-time password setup)
+//   laith@demo.com      Not allowed to submit Performance
+//   mona@demo.com       Not allowed to submit Timesheet. Objectives approved, not rated yet
+//   inactive@demo.com   Deactivated, with a finished evaluation
+//   deleted@demo.com    Soft deleted
 public static class DbSeeder
 {
     public static void Seed(AppDbContext db)
     {
         if (db.Users.Any()) return;
 
+        // all or nothing: a failure half way must not leave a partly seeded database
+        using var transaction = db.Database.BeginTransaction();
+
+        // ---------------------------------------------------------------- departments
         int Dept(string name)
         {
             var d = new Department { Name = name };
@@ -21,10 +69,13 @@ public static class DbSeeder
         var engDept = Dept("Engineering");
         var mktDept = Dept("Marketing");
         var mgmtDept = Dept("Management");
+        var salesDept = Dept("Sales");
 
+        // ---------------------------------------------------------------- users
         var hasher = new PasswordHasher<User>();
 
-        User NewUser(string employeeCode, string name, string position, string email, int deptId, User? manager = null)
+        User NewUser(string employeeCode, string name, string position, string email, int deptId,
+            User? manager = null, bool hasPassword = true)
         {
             var u = new User
             {
@@ -39,327 +90,450 @@ public static class DbSeeder
                 ManagerEmail = manager?.Email,
                 IsActive = true,
             };
-            u.PasswordHash = hasher.HashPassword(u, "Demo@123");
+            if (hasPassword) u.PasswordHash = hasher.HashPassword(u, "Demo@123");
             db.Users.Add(u);
             db.SaveChanges();
             return u;
         }
 
-        void MakeAdmin(User u)
-        {
-            db.UsersRoles.Add(new UsersRole { EmployeeCode = u.EmployeeCode, RoleId = 1 });
-            db.SaveChanges();
-        }
-
         var ceo = NewUser("EMP001", "Rami CEO", "Chief Executive Officer", "ceo@demo.com", mgmtDept);
         var admin = NewUser("EMP002", "Hala HR", "HR Administrator", "admin@demo.com", hrDept, ceo);
-        MakeAdmin(admin);
-        var m1 = NewUser("EMP003", "Manager Demo", "Engineering Manager", "manager@demo.com", engDept, ceo);
-        var m2 = NewUser("EMP004", "Sara Manager", "Marketing Manager", "sara@demo.com", mktDept, ceo);
+        var eng = NewUser("EMP003", "Manager Demo", "Engineering Manager", "manager@demo.com", engDept, ceo);
+        var mkt = NewUser("EMP004", "Sara Manager", "Marketing Manager", "sara@demo.com", mktDept, ceo);
 
-        var noor = NewUser("EMP005", "Noor Ahmad", "Software Engineer", "noor@demo.com", engDept, m1);
-        var maya = NewUser("EMP006", "Maya Saleh", "Software Engineer", "maya@demo.com", engDept, m1);
-        var omar = NewUser("EMP007", "Omar Khalil", "Software Engineer", "omar@demo.com", engDept, m1);
-        var lina = NewUser("EMP008", "Lina Haddad", "UI/UX Designer", "lina@demo.com", engDept, m1);
-        var khaled = NewUser("EMP009", "Khaled Nasser", "Marketing Specialist", "khaled@demo.com", mktDept, m2);
-        var huda = NewUser("EMP010", "Huda Yousef", "Brand Designer", "huda@demo.com", mktDept, m2);
-        var yazan = NewUser("EMP011", "Yazan Obeidat", "Marketing Specialist", "yazan@demo.com", mktDept, m2);
+        var noor = NewUser("EMP005", "Noor Ahmad", "Software Engineer", "noor@demo.com", engDept, eng);
+        var maya = NewUser("EMP006", "Maya Saleh", "Software Engineer", "maya@demo.com", engDept, eng);
+        var omar = NewUser("EMP007", "Omar Khalil", "Software Engineer", "omar@demo.com", engDept, eng);
+        var lina = NewUser("EMP008", "Lina Haddad", "UI/UX Designer", "lina@demo.com", engDept, eng);
+        var khaled = NewUser("EMP009", "Khaled Nasser", "Marketing Specialist", "khaled@demo.com", mktDept, mkt);
+        var huda = NewUser("EMP010", "Huda Yousef", "Brand Designer", "huda@demo.com", mktDept, mkt);
+        var yazan = NewUser("EMP011", "Yazan Obeidat", "Marketing Specialist", "yazan@demo.com", mktDept, mkt);
 
-        var today = DateTime.Today;
+        NewUser("EMP012", "Sami Qasem", "Junior Developer", "sami@demo.com", engDept, eng);
+        var dana = NewUser("EMP013", "Dana Rashed", "QA Engineer", "dana@demo.com", engDept, eng);
+        var tariq = NewUser("EMP014", "Tariq Zaid", "DevOps Engineer", "tariq@demo.com", engDept, eng);
+        var rana = NewUser("EMP015", "Rana Issa", "Data Engineer", "rana@demo.com", engDept, eng);
+        var fadi = NewUser("EMP016", "Fadi Mansour", "Mobile Developer", "fadi@demo.com", engDept, eng);
 
-        // Works out the right EvaluationStatus for a seeded objective from its rating
-        // fields, so the seed data lines up with the real state machine in
-        // EvaluationsController instead of defaulting to NotRated for everything.
-        EvaluationStatus DeriveEvaluationStatus(int? selfRating, int? managerRating, bool? managerAccepted)
-        {
-            if (selfRating == null) return EvaluationStatus.NotRated;
-            if (managerRating == null) return EvaluationStatus.PendingManagerReview;
-            if (managerAccepted == true) return EvaluationStatus.Resolved;
-            // re-evaluated (managerAccepted == false): waiting on the employee by default,
-            // unless the caller explicitly says it was carried further (resolved = signed off).
-            return EvaluationStatus.AwaitingEmployeeResponse;
-        }
+        var salma = NewUser("EMP017", "Salma Odeh", "Content Writer", "salma@demo.com", mktDept, mkt);
+        var basel = NewUser("EMP018", "Basel Hamdan", "SEO Specialist", "basel@demo.com", mktDept, mkt);
+        var nadia = NewUser("EMP019", "Nadia Farah", "Event Coordinator", "nadia@demo.com", mktDept, mkt);
 
-        // selfRating/managerRating/managerAccepted let us seed an objective already at a
-        // given point in the rating workflow (used below to make each employee's whole
-        // batch of objectives sit at ONE consistent stage, matching the single combined
-        // status badge on the Evaluations pages). evaluationStatus overrides the derived
-        // default — used below to show a re-evaluation the employee already signed off on.
-        // Returns the saved Objective so the caller can log matching History entries for it.
-        //
-        // Every employee below has EITHER 0 objectives at a given status, OR at least 3 —
-        // objectives only move past Draft together, as one submitted/approved/rejected batch
-        // (see ObjectivesController.SubmitDrafts, MinObjectives = 3), so 1 or 2 at a
-        // non-Draft status would never happen for real.
-        Objective Obj(User u, string title, string desc, ObjectiveStatus status, int startDays, int endDays,
-               string? reason = null, int? selfRating = null, int? managerRating = null, bool? managerAccepted = null,
-               string? managerComment = null, string? employeeReviewMessage = null,
-               EvaluationStatus? evaluationStatus = null)
-        {
-            var objective = new Objective
-            {
-                UserId = u.Id,
-                Title = title,
-                Description = desc,
-                Status = status,
-                StartDate = today.AddDays(startDays),
-                EndDate = today.AddDays(endDays),
-                RejectionReason = reason,
-                SelfRating = selfRating,
-                ManagerRating = managerRating,
-                ManagerAccepted = managerAccepted,
-                ManagerComment = managerComment,
-                EmployeeReviewMessage = employeeReviewMessage,
-                EvaluationStatus = evaluationStatus ?? DeriveEvaluationStatus(selfRating, managerRating, managerAccepted),
-            };
-            db.Objectives.Add(objective);
-            return objective;
-        }
+        var sales = NewUser("EMP020", "Ziad Sales", "Sales Manager", "ziad@demo.com", salesDept, ceo);
+        var reem = NewUser("EMP021", "Reem Salem", "Account Executive", "reem@demo.com", salesDept, sales);
+        var hadi = NewUser("EMP022", "Hadi Barakat", "Sales Representative", "hadi@demo.com", salesDept, sales);
+        var adam = NewUser("EMP023", "Adam Suleiman", "Sales Representative", "adam@demo.com", salesDept, sales);
 
-        // Noor: whole batch already reviewed and approved as-is ("Approved" badge).
-        var noorObjs = new[]
-        {
-            Obj(noor, "Build the reports module", "Deliver 5 reports with export to Excel.", ObjectiveStatus.Approved, -60, 20,
-                selfRating: 5, managerRating: 5, managerAccepted: true),
-            Obj(noor, "Reduce API response time", "Bring average response under 300ms.", ObjectiveStatus.Approved, -30, 45,
-                selfRating: 4, managerRating: 4, managerAccepted: true),
-            Obj(noor, "Write unit tests", "Cover the services with 70% tests.", ObjectiveStatus.Approved, -20, 60,
-                selfRating: 4, managerRating: 4, managerAccepted: true),
-        };
+        var rola = NewUser("EMP024", "Rola Nimer", "HR Specialist", "rola@demo.com", hrDept, admin);
+        NewUser("EMP025", "Hani Awad", "Recruiter", "hani@demo.com", hrDept, admin, hasPassword: false);
 
-        // Maya: rated herself on all 3, manager hasn't reviewed yet ("Pending review" badge).
-        var mayaObjs = new[]
-        {
-            Obj(maya, "Migrate to .NET 10", "Upgrade the old services.", ObjectiveStatus.Approved, -40, 10,
-                selfRating: 4),
-            Obj(maya, "Improve onboarding docs", "Rewrite the setup guide.", ObjectiveStatus.Approved, -35, 15,
-                selfRating: 4),
-            Obj(maya, "Set up logging dashboard", "Centralize service logs.", ObjectiveStatus.Approved, -30, 20,
-                selfRating: 3),
-        };
+        var laith = NewUser("EMP026", "Laith Karam", "Support Agent", "laith@demo.com", salesDept, sales);
+        var mona = NewUser("EMP027", "Mona Jaber", "Support Agent", "mona@demo.com", salesDept, sales);
+        var inactive = NewUser("EMP028", "Inactive Employee", "Software Engineer", "inactive@demo.com", engDept, eng);
+        var deleted = NewUser("EMP029", "Deleted Employee", "Marketing Specialist", "deleted@demo.com", mktDept, mkt);
 
-        // Omar: a full batch submitted together, still waiting on the manager's objective approval
-        // (a different stage than evaluation — nothing to rate yet).
-        var omarObjs = new[]
-        {
-            Obj(omar, "Set up CI pipeline", "Automate build and tests.", ObjectiveStatus.PendingApproval, -2, 25),
-            Obj(omar, "Learn Docker", "Containerize the API.", ObjectiveStatus.PendingApproval, -2, 40),
-            Obj(omar, "Improve test coverage", "Raise coverage above 80%.", ObjectiveStatus.PendingApproval, -2, 35),
-        };
+        // EMP002 must stay the only Admin: a migration and Scripts/TestAdministrativeRoles.mjs rely on it
+        db.UsersRoles.Add(new UsersRole { EmployeeCode = admin.EmployeeCode, RoleId = 1 });
 
-        // Lina: a full batch rejected together (rejection applies to the whole pending batch at once).
-        var linaObjs = new[]
-        {
-            Obj(lina, "Redesign the admin pages", "New layout for the admin area.", ObjectiveStatus.Rejected, -10, 15,
-                reason: "Too broad, split it into smaller goals."),
-            Obj(lina, "Create a design system", "Shared components and tokens.", ObjectiveStatus.Rejected, -10, 15,
-                reason: "Too broad, split it into smaller goals."),
-            Obj(lina, "Audit accessibility", "Check color contrast and keyboard nav.", ObjectiveStatus.Rejected, -10, 15,
-                reason: "Too broad, split it into smaller goals."),
-        };
-
-        // Khaled: whole batch re-evaluated together with ONE shared comment (matching
-        // what a single Re-evaluate action in the UI actually produces), now waiting on
-        // him to sign off or ask for review ("Awaiting sign-off" badge).
-        var khaledObjs = new[]
-        {
-            Obj(khaled, "Launch Q4 campaign", "Plan and launch on 3 channels.", ObjectiveStatus.Approved, -45, 5,
-                selfRating: 3, managerRating: 4, managerAccepted: false,
-                managerComment: "Solid quarter overall, but a few targets slipped on timing and budget."),
-            Obj(khaled, "Grow newsletter", "Reach 2,000 subscribers.", ObjectiveStatus.Approved, -40, 20,
-                selfRating: 4, managerRating: 3, managerAccepted: false,
-                managerComment: "Solid quarter overall, but a few targets slipped on timing and budget."),
-            Obj(khaled, "Run social media ads", "Launch paid campaigns on 2 platforms.", ObjectiveStatus.Approved, -35, 25,
-                selfRating: 5, managerRating: 4, managerAccepted: false,
-                managerComment: "Solid quarter overall, but a few targets slipped on timing and budget."),
-        };
-
-        // Huda: approved, nothing rated yet ("Needs rating" badge).
-        var hudaObjs = new[]
-        {
-            Obj(huda, "Brand guidelines v2", "Update logo and colors guide.", ObjectiveStatus.Approved, -25, 35),
-            Obj(huda, "Redesign packaging", "New packaging for the product line.", ObjectiveStatus.Approved, -20, 40),
-            Obj(huda, "Social media style guide", "Define templates per platform.", ObjectiveStatus.Approved, -15, 45),
-        };
-
-        // Yazan: went through the full loop already — manager re-evaluated the whole batch
-        // with ONE shared comment, Yazan signed off. Consistent outcome and comment across
-        // the batch, matching a single Re-evaluate action.
-        var yazanObjs = new[]
-        {
-            Obj(yazan, "Competitor analysis report", "Survey the top 5 competitors.", ObjectiveStatus.Approved, -50, 10,
-                selfRating: 4, managerRating: 3, managerAccepted: false,
-                managerComment: "Good work overall, but a couple of targets came in short or over budget.",
-                evaluationStatus: EvaluationStatus.Resolved),
-            Obj(yazan, "Improve ad targeting", "Tighten audience segments.", ObjectiveStatus.Approved, -45, 15,
-                selfRating: 5, managerRating: 4, managerAccepted: false,
-                managerComment: "Good work overall, but a couple of targets came in short or over budget.",
-                evaluationStatus: EvaluationStatus.Resolved),
-            Obj(yazan, "Launch referral program", "Design and pilot a referral incentive.", ObjectiveStatus.Approved, -40, 20,
-                selfRating: 4, managerRating: 3, managerAccepted: false,
-                managerComment: "Good work overall, but a couple of targets came in short or over budget.",
-                evaluationStatus: EvaluationStatus.Resolved),
-        };
-
-        // Admin: approved batch, nobody's rated yet ("Needs rating" badge) — previously this
-        // was 2 rated + 1 unrated in the same batch, an inconsistent state that can't happen
-        // for real (objectives only ever move together); fixed here at the source.
-        var adminObjs = new[]
-        {
-            Obj(admin, "Improve hiring process", "Cut time-to-hire to 30 days.", ObjectiveStatus.Approved, -30, 40),
-            Obj(admin, "Employee satisfaction survey", "Run the Q4 survey.", ObjectiveStatus.Approved, -25, 35),
-            Obj(admin, "Update onboarding checklist", "Refresh the new-hire checklist.", ObjectiveStatus.Approved, -20, 30),
-        };
-
-        // Manager Demo: reviewed and approved by the CEO ("Approved" badge) — managers get
-        // evaluated too, not just their own team.
-        var m1Objs = new[]
-        {
-            Obj(m1, "Grow engineering headcount", "Hire 3 engineers this quarter.", ObjectiveStatus.Approved, -55, 10,
-                selfRating: 5, managerRating: 5, managerAccepted: true),
-            Obj(m1, "Cut deployment time", "Get deploys under 10 minutes.", ObjectiveStatus.Approved, -50, 15,
-                selfRating: 4, managerRating: 4, managerAccepted: true),
-            Obj(m1, "Run quarterly 1:1s", "Meet every report at least monthly.", ObjectiveStatus.Approved, -45, 20,
-                selfRating: 4, managerRating: 5, managerAccepted: true),
-        };
-
-        // Sara Manager: rated herself, waiting on the CEO's review ("Pending review" badge).
-        var m2Objs = new[]
-        {
-            Obj(m2, "Expand regional campaigns", "Launch in 2 new regions.", ObjectiveStatus.Approved, -40, 10,
-                selfRating: 4),
-            Obj(m2, "Rebuild brand tracking", "Stand up a brand-health dashboard.", ObjectiveStatus.Approved, -35, 15,
-                selfRating: 3),
-            Obj(m2, "Mentor the marketing team", "Pair each specialist with a growth goal.", ObjectiveStatus.Approved, -30, 20,
-                selfRating: 4),
-        };
-
-        // Saves every objective above and assigns their real Ids, which the History
-        // entries below need (an entry points at an objective by Id).
+        // no row = allowed, so only the blocked services need one
+        db.ServicesPermissions.AddRange(
+            new ServicesPermission { EmployeeCode = laith.EmployeeCode, Service = "Performance", IsAllowed = false },
+            new ServicesPermission { EmployeeCode = mona.EmployeeCode, Service = "Timesheet", IsAllowed = false });
         db.SaveChanges();
 
-        // Writes one HistoryEntry per action, so each demo account has a realistic-looking
-        // timeline instead of an empty one — matching whatever stage its Obj() calls above
-        // already left it at.
-        void History(Objective obj, HistoryAction action, User actor, string? note, int daysAgo)
-        {
-            db.HistoryEntries.Add(new HistoryEntry
-            {
-                UserId = obj.UserId,
-                ObjectiveId = obj.Id,
-                ObjectiveTitle = obj.Title,
-                Action = action,
-                ActorUserId = actor.Id,
-                Note = note,
-                CreatedAt = today.AddDays(daysAgo),
-            });
-        }
+        // ---------------------------------------------------------------- objectives
+        // Obj(title, description, start, end): start and end are days from today.
+        // The first number in every step is "days ago", so History always looks recent.
+        static Goal Obj(string title, string description, int start, int end) => new(title, description, start, end);
+        Batch New(User employee, User manager, double daysAgo, params Goal[] goals) =>
+            new(db, employee, manager, daysAgo, goals);
 
-        foreach (var o in noorObjs)
-        {
-            History(o, HistoryAction.Created, noor, null, -70);
-            History(o, HistoryAction.Submitted, noor, null, -65);
-            History(o, HistoryAction.Approved, m1, null, -60);
-            History(o, HistoryAction.SelfRated, noor, $"Rated {o.SelfRating}/5", -10);
-            History(o, HistoryAction.ManagerApproved, m1, null, -7);
-        }
+        // --- drafts (nothing sent yet) ---
+        New(dana, eng, 2,
+            Obj("Automate regression tests", "Cover the 20 most used screens.", 5, 80),
+            Obj("Shorten the test cycle", "Go from 3 days to 1 day per release.", 5, 60));
 
-        foreach (var o in mayaObjs)
-        {
-            History(o, HistoryAction.Created, maya, null, -45);
-            History(o, HistoryAction.Submitted, maya, null, -42);
-            History(o, HistoryAction.Approved, m1, null, -38);
-            History(o, HistoryAction.SelfRated, maya, $"Rated {o.SelfRating}/5", -3);
-        }
+        New(nadia, mkt, 1,
+            Obj("Organize the annual customer event", "At least 150 guests and 3 sponsors.", 10, 120),
+            Obj("Build a supplier list", "Compare prices for 10 venues and 10 caterers.", 3, 45),
+            Obj("Reduce event costs by 10%", "Compared with last year's budget.", 10, 120),
+            Obj("Collect feedback after every event", "Reach a 40% response rate.", 10, 130));
 
-        foreach (var o in omarObjs)
-        {
-            History(o, HistoryAction.Created, omar, null, -5);
-            History(o, HistoryAction.Submitted, omar, null, -2);
-        }
+        // --- waiting for approval ---
+        New(omar, eng, 5,
+            Obj("Set up CI pipeline", "Automate build and tests.", -2, 25),
+            Obj("Learn Docker", "Containerize the API.", -2, 40),
+            Obj("Improve test coverage", "Raise coverage above 80%.", -2, 35))
+            .Submit(2);
 
-        foreach (var o in linaObjs)
-        {
-            History(o, HistoryAction.Created, lina, null, -15);
-            History(o, HistoryAction.Submitted, lina, null, -10);
-            History(o, HistoryAction.Rejected, m1, o.RejectionReason, -8);
-        }
+        New(tariq, eng, 14,
+            Obj("Move backups to the cloud", "Daily backups, tested with one restore a month.", -5, 50),
+            Obj("Add monitoring alerts", "Alerts for CPU, memory and failed jobs.", -5, 40),
+            Obj("Write a disaster recovery plan", "Agreed with the team and tested once.", -5, 70))
+            .Submit(12).Reject(9, "Please add how you will measure each one.").Submit(1);
 
-        foreach (var o in khaledObjs)
-        {
-            History(o, HistoryAction.Created, khaled, null, -50);
-            History(o, HistoryAction.Submitted, khaled, null, -45);
-            History(o, HistoryAction.Approved, m2, null, -40);
-            History(o, HistoryAction.SelfRated, khaled, $"Rated {o.SelfRating}/5", -10);
-            History(o, HistoryAction.ManagerReEvaluated, m2, o.ManagerComment, -3);
-        }
+        New(reem, sales, 1,
+            Obj("Close 12 new accounts", "At least 4 of them in the first month.", 0, 90),
+            Obj("Visit 15 key clients", "One visit a week, with a short report.", 0, 100),
+            Obj("Raise the renewal rate", "From 78% to 85%.", 0, 90),
+            Obj("Keep the CRM up to date", "Every deal updated within 24 hours.", 0, 90),
+            Obj("Complete the negotiation course", "Finish it and share a summary with the team.", 0, 45))
+            .Submit(0.02);
 
-        foreach (var o in hudaObjs)
-        {
-            History(o, HistoryAction.Created, huda, null, -30);
-            History(o, HistoryAction.Submitted, huda, null, -27);
-            History(o, HistoryAction.Approved, m2, null, -24);
-        }
+        New(rola, admin, 6,
+            Obj("Organize the employee files", "All files digital by the end of the period.", -3, 60),
+            Obj("Plan monthly training sessions", "One session a month with an attendance list.", -3, 90),
+            Obj("Shorten the onboarding", "From 10 days to 5 days.", -3, 45))
+            .Submit(3);
 
-        foreach (var o in yazanObjs)
-        {
-            History(o, HistoryAction.Created, yazan, null, -55);
-            History(o, HistoryAction.Submitted, yazan, null, -50);
-            History(o, HistoryAction.Approved, m2, null, -45);
-            History(o, HistoryAction.SelfRated, yazan, $"Rated {o.SelfRating}/5", -20);
-            History(o, HistoryAction.ManagerReEvaluated, m2, o.ManagerComment, -15);
-            History(o, HistoryAction.EmployeeSignedOff, yazan, null, -12);
-        }
+        // --- rejected ---
+        New(lina, eng, 15,
+            Obj("Redesign the admin pages", "New layout for the admin area.", -10, 15),
+            Obj("Create a design system", "Shared components and tokens.", -10, 15),
+            Obj("Audit accessibility", "Check color contrast and keyboard navigation.", -10, 15))
+            .Submit(10).Reject(8, "Too broad, split it into smaller goals.");
 
-        foreach (var o in adminObjs)
-        {
-            History(o, HistoryAction.Created, admin, null, -35);
-            History(o, HistoryAction.Submitted, admin, null, -30);
-            History(o, HistoryAction.Approved, ceo, null, -27);
-        }
+        New(adam, sales, 25,
+            Obj("Double the sales in the north", "Open 2 new cities.", -15, 60),
+            Obj("Make 40 calls a day", "Tracked in the CRM.", -15, 60),
+            Obj("Learn the new product line", "Pass the product test with 90%.", -15, 30))
+            .Submit(22).Reject(19, "Doubling the sales is not realistic for one quarter.")
+            .Submit(12).Reject(7, "Better, but the first objective still has no clear target.");
 
-        foreach (var o in m1Objs)
-        {
-            History(o, HistoryAction.Created, m1, null, -60);
-            History(o, HistoryAction.Submitted, m1, null, -55);
-            History(o, HistoryAction.Approved, ceo, null, -50);
-            History(o, HistoryAction.SelfRated, m1, $"Rated {o.SelfRating}/5", -12);
-            History(o, HistoryAction.ManagerApproved, ceo, null, -9);
-        }
+        // --- approved, not rated yet ---
+        New(huda, mkt, 30,
+            Obj("Brand guidelines v2", "Update logo and colors guide.", -25, 35),
+            Obj("Redesign packaging", "New packaging for the product line.", -20, 40),
+            Obj("Social media style guide", "Define templates per platform.", -15, 45))
+            .Submit(27).Approve(24);
 
-        foreach (var o in m2Objs)
-        {
-            History(o, HistoryAction.Created, m2, null, -40);
-            History(o, HistoryAction.Submitted, m2, null, -36);
-            History(o, HistoryAction.Approved, ceo, null, -32);
-            History(o, HistoryAction.SelfRated, m2, $"Rated {o.SelfRating}/5", -4);
-        }
+        New(admin, ceo, 35,
+            Obj("Improve hiring process", "Cut time-to-hire to 30 days.", -30, 40),
+            Obj("Employee satisfaction survey", "Run the survey and share the results.", -25, 35),
+            Obj("Update onboarding checklist", "Refresh the new-hire checklist.", -20, 30))
+            .Submit(30).Approve(27);
 
+        New(mona, sales, 4,
+            Obj("Answer tickets faster", "Average first reply under 2 hours.", 0, 90),
+            Obj("Update the help articles", "Review the 30 most read articles.", 0, 60),
+            Obj("Improve customer satisfaction", "Raise the survey score from 4.1 to 4.5.", 0, 90))
+            .Submit(3).Approve(1);
+
+        // one objective for every deadline label on the dashboard
+        New(hadi, sales, 70,
+            Obj("Win back 5 lost clients", "Contact every client lost this year.", -60, -6),
+            Obj("Prepare the price comparison", "Compare us with 4 competitors.", -50, 0),
+            Obj("Train the new representative", "Join them on their first 10 visits.", -40, 5),
+            Obj("Reach the quarterly target", "120,000 JOD in closed deals.", -30, 45),
+            Obj("Launch the partner program", "Sign the first 3 partners.", 15, 110))
+            .Submit(66).Approve(63);
+
+        // --- rated, waiting for the manager's review ---
+        New(maya, eng, 45,
+            Obj("Migrate to .NET 10", "Upgrade the old services.", -40, 10),
+            Obj("Improve onboarding docs", "Rewrite the setup guide.", -35, 15),
+            Obj("Set up logging dashboard", "Centralize service logs.", -30, 20))
+            .Submit(42).Approve(38).SelfRate(3, 4, 4, 3);
+
+        New(mkt, ceo, 45,
+            Obj("Expand regional campaigns", "Launch in 2 new regions.", -40, 10),
+            Obj("Rebuild brand tracking", "Stand up a brand-health dashboard.", -35, 15),
+            Obj("Mentor the marketing team", "Pair each specialist with a growth goal.", -30, 20))
+            .Submit(41).Approve(37).SelfRate(4, 4, 3, 4);
+
+        // --- re-evaluated, waiting for the employee ---
+        New(khaled, mkt, 50,
+            Obj("Launch the winter campaign", "Plan and launch on 3 channels.", -45, 5),
+            Obj("Grow newsletter", "Reach 2,000 subscribers.", -40, 20),
+            Obj("Run social media ads", "Launch paid campaigns on 2 platforms.", -35, 25))
+            .Submit(47).Approve(43).SelfRate(10, 3, 4, 5)
+            .ReEvaluate(3, "Solid work overall, but a few targets slipped on timing and budget.", 4, 3, 4);
+
+        New(sales, ceo, 60,
+            Obj("Grow the yearly revenue by 15%", "Compared with last year.", -55, 20),
+            Obj("Hire 2 sales representatives", "Both fully trained within the period.", -50, 10),
+            Obj("Introduce weekly pipeline reviews", "One short meeting every Sunday.", -50, 30))
+            .Submit(57).Approve(54).SelfRate(8, 5, 4, 5)
+            .ReEvaluate(1, "Great hiring. Revenue is at 11%, so I lowered that one.", 3, 5, 5);
+
+        // --- asked for another review, back with the manager ---
+        New(rana, eng, 55,
+            Obj("Build the data warehouse", "Daily load from 4 systems.", -50, 10),
+            Obj("Clean the customer data", "Remove duplicates and fix missing fields.", -45, 5),
+            Obj("Document the data model", "One page for every table.", -40, 25))
+            .Submit(52).Approve(48).SelfRate(12, 5, 4, 4)
+            .ReEvaluate(7, "The warehouse loads only 3 of the 4 systems so far.", 3, 4, 4)
+            .RequestReview(2, "The fourth system went live last week. Could you look again?");
+
+        // --- second re-evaluation, waiting for the employee again ---
+        New(fadi, eng, 62,
+            Obj("Release the Android app", "Published in the store with a 4+ rating.", -58, 8),
+            Obj("Reduce app crashes", "Crash-free sessions above 99%.", -55, 12),
+            Obj("Add offline mode", "The main screens work without internet.", -50, 30),
+            Obj("Support dark mode", "All screens follow the phone setting.", -40, 30))
+            .Submit(59).Approve(56).SelfRate(16, 5, 5, 4, 4)
+            .ReEvaluate(12, "The app is out, but crashes are still high.", 4, 2, 3, 4)
+            .RequestReview(9, "Crashes dropped to 0.8% after the last update.")
+            .ReEvaluate(1, "Thanks, I raised the crash rating. Offline mode is still missing two screens.", 4, 4, 3, 4);
+
+        // --- finished ---
+        New(noor, eng, 70,
+            Obj("Build the reports module", "Deliver 5 reports with export to Excel.", -60, 20),
+            Obj("Reduce API response time", "Bring average response under 300ms.", -30, 45),
+            Obj("Write unit tests", "Cover the services with 70% tests.", -20, 60))
+            .Submit(65).Approve(60).SelfRate(10, 5, 4, 4).ApproveRatings(7);
+
+        New(eng, ceo, 60,
+            Obj("Grow engineering headcount", "Hire 3 engineers this quarter.", -55, 10),
+            Obj("Cut deployment time", "Get deploys under 10 minutes.", -50, 15),
+            Obj("Run quarterly 1:1s", "Meet every report at least monthly.", -45, 20))
+            .Submit(55).Approve(50).SelfRate(12, 5, 4, 4).ApproveRatings(9);
+
+        New(yazan, mkt, 55,
+            Obj("Competitor analysis report", "Survey the top 5 competitors.", -50, 10),
+            Obj("Improve ad targeting", "Tighten audience segments.", -45, 15),
+            Obj("Launch referral program", "Design and pilot a referral incentive.", -40, 20))
+            .Submit(50).Approve(45).SelfRate(20, 4, 5, 4)
+            .ReEvaluate(15, "Good work overall, but a couple of targets came in short or over budget.", 3, 4, 3)
+            .SignOff(12);
+
+        New(salma, mkt, 65,
+            Obj("Publish 24 blog articles", "Two a week, reviewed before publishing.", -60, -3),
+            Obj("Rewrite the website pages", "Clear text for the 10 main pages.", -55, 5),
+            Obj("Create a content calendar", "Planned 2 months ahead.", -50, 15))
+            .Submit(62).Approve(58).SelfRate(14, 5, 4, 5)
+            .ReEvaluate(11, "I counted 18 articles, not 24.", 3, 4, 5)
+            .RequestReview(8, "6 more were published on the partner site, links are in the report.")
+            .ApproveRatings(5);
+
+        New(basel, mkt, 100,
+            Obj("Reach the first page for 20 keywords", "Starting from 6 keywords.", -85, -10),
+            Obj("Fix the broken links", "No broken links in the monthly scan.", -85, -30),
+            Obj("Improve page speed", "Score above 90 on mobile.", -80, -15),
+            Obj("Write monthly SEO reports", "Sent in the first week of each month.", -80, -5),
+            Obj("Train the content team on SEO", "Two workshops.", -70, -20))
+            .Submit(97).Reject(94, "Add the current numbers so we can compare.").Submit(91).Approve(88)
+            .SelfRate(25, 3, 4, 3, 2, 3)
+            .ReEvaluate(21, "Only 8 keywords reached the first page and one workshop was held.", 1, 4, 2, 1, 2)
+            .RequestReview(18, "The second workshop was moved by the content team, not by me.")
+            .ReEvaluate(14, "Fair point about the workshop. The other ratings stay.", 1, 4, 2, 1, 3)
+            .SignOff(10);
+
+        // --- accounts that can no longer log in, but keep their data ---
+        New(inactive, eng, 120,
+            Obj("Maintain the old website", "Monthly updates.", -110, -30),
+            Obj("Archive old projects", "Move them to cold storage.", -110, -40),
+            Obj("Hand over the documentation", "Reviewed by the team.", -100, -20))
+            .Submit(115).Approve(112).SelfRate(40, 3, 3, 4).ApproveRatings(36);
+
+        New(deleted, mkt, 90,
+            Obj("Plan the summer campaign", "Ready two months before launch.", -80, 0),
+            Obj("Update the media contacts", "At least 50 contacts.", -80, -20),
+            Obj("Prepare the press kit", "In Arabic and English.", -80, -10))
+            .Submit(86);
+
+        inactive.IsActive = false;
+        deleted.IsActive = false;
+        deleted.IsDeleted = true;
+        deleted.DeletedAt = DateTime.UtcNow.AddDays(-30);
         db.SaveChanges();
 
-        void Eval(User manager, User employee, string period, decimal score, string comment)
+        // ---------------------------------------------------------------- period evaluations
+        // Score is 0 to 100, at most one per employee and period. quartersAgo 1 = last quarter.
+        var today = DateTime.UtcNow.Date;
+        var thisQuarter = new DateTime(today.Year, (today.Month - 1) / 3 * 3 + 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+        void Eval(User manager, User employee, int quartersAgo, decimal score, string comment)
         {
+            var start = thisQuarter.AddMonths(-3 * quartersAgo);
             db.Evaluations.Add(new Evaluation
             {
                 UserId = employee.Id,
                 ManagerId = manager.Id,
-                Period = period,
+                Period = $"{start.Year} Q{(start.Month - 1) / 3 + 1}",
                 Score = score,
                 Comment = comment,
-                CreatedAt = today.AddDays(-5),
+                CreatedAt = start.AddMonths(3).AddDays(-2).AddHours(9), // just before the quarter ends
             });
         }
 
-        Eval(m1, noor, "2026 Q2", 88, "Strong delivery and good communication.");
-        Eval(m1, noor, "2026 Q3", 92, "Excellent quarter.");
-        Eval(m1, maya, "2026 Q3", 81, "Solid, needs to plan time better.");
-        Eval(m1, omar, "2026 Q3", 74, "Good start, needs more initiative.");
-        Eval(m2, khaled, "2026 Q3", 85, "Creative and reliable.");
-        Eval(m2, huda, "2026 Q3", 90, "Great ownership of the brand work.");
-        Eval(ceo, admin, "2026 Q3", 87, "Good work on the hiring process.");
-        Eval(ceo, m1, "2026 Q3", 90, "Excellent team leadership.");
-        Eval(ceo, m2, "2026 Q3", 83, "Good growth in a tough quarter.");
+        // several periods: going up, going down and steady
+        Eval(eng, noor, 3, 79.5m, "Good start with the team.");
+        Eval(eng, noor, 2, 88, "Strong delivery and good communication.");
+        Eval(eng, noor, 1, 92, "Excellent quarter.");
+        Eval(mkt, basel, 3, 70, "Reliable, but needs to plan further ahead.");
+        Eval(mkt, basel, 2, 61.25m, "Several reports were late.");
+        Eval(mkt, basel, 1, 48, "Most targets were missed. We agreed on a plan for next quarter.");
+        Eval(eng, fadi, 2, 80, "Good progress on the app.");
+        Eval(eng, fadi, 1, 80, "Same solid level.");
+
+        // one period
+        Eval(eng, maya, 1, 81, "Solid, needs to plan time better.");
+        Eval(eng, omar, 1, 74, "Good start, needs more initiative.");
+        Eval(eng, rana, 1, 100, "Every target reached.");
+        Eval(eng, inactive, 2, 68, "Handed over the work well.");
+        Eval(mkt, khaled, 1, 85, "Creative and reliable.");
+        Eval(mkt, huda, 1, 90, "Great ownership of the brand work.");
+        Eval(mkt, yazan, 1, 77.75m, ""); // no comment
+        Eval(sales, hadi, 1, 55, "Below target, but improving every month.");
+        Eval(ceo, admin, 1, 87, "Good work on the hiring process.");
+        Eval(ceo, eng, 1, 90, "Excellent team leadership.");
+        Eval(ceo, mkt, 1, 83, "Good growth in a tough quarter.");
+        Eval(ceo, sales, 1, 86.5m, "The new pipeline reviews work well.");
 
         db.SaveChanges();
+        transaction.Commit();
+    }
+
+    private sealed record Goal(string Title, string Description, int Start, int End);
+
+    // The objectives of one employee. They are submitted, approved and rated together, so every
+    // step applies to all of them and writes one History entry for each. A step throws when the
+    // real app would not allow it at that point.
+    private sealed class Batch
+    {
+        private const int MinObjectives = 3; // same as ObjectivesController
+
+        private readonly AppDbContext _db;
+        private readonly User _employee;
+        private readonly User _manager;
+        private readonly List<Objective> _objectives;
+        private readonly DateTime _now = DateTime.UtcNow;
+
+        public Batch(AppDbContext db, User employee, User manager, double daysAgo, Goal[] goals)
+        {
+            _db = db;
+            _employee = employee;
+            _manager = manager;
+
+            var created = _now.AddDays(-daysAgo);
+            _objectives = goals.Select(g => new Objective
+            {
+                UserId = employee.Id,
+                Title = g.Title,
+                Description = g.Description,
+                StartDate = _now.Date.AddDays(g.Start),
+                EndDate = _now.Date.AddDays(g.End),
+                CreatedAt = created,
+                UpdatedAt = created,
+            }).ToList();
+
+            db.Objectives.AddRange(_objectives);
+            db.SaveChanges(); // History needs the ids
+            Log(HistoryAction.Created, employee, daysAgo);
+        }
+
+        // first submission, or sending rejected objectives again
+        public Batch Submit(double daysAgo)
+        {
+            Require(_objectives.Count >= MinObjectives &&
+                _objectives.All(o => o.Status is ObjectiveStatus.Draft or ObjectiveStatus.Rejected));
+            return Decide(ObjectiveStatus.PendingApproval, HistoryAction.Submitted, _employee, daysAgo);
+        }
+
+        public Batch Approve(double daysAgo)
+        {
+            Require(_objectives.All(o => o.Status == ObjectiveStatus.PendingApproval));
+            return Decide(ObjectiveStatus.Approved, HistoryAction.Approved, _manager, daysAgo);
+        }
+
+        public Batch Reject(double daysAgo, string reason)
+        {
+            Require(_objectives.All(o => o.Status == ObjectiveStatus.PendingApproval));
+            return Decide(ObjectiveStatus.Rejected, HistoryAction.Rejected, _manager, daysAgo, reason);
+        }
+
+        // one rating (1 to 5) for each objective, in the same order
+        public Batch SelfRate(double daysAgo, params int[] ratings)
+        {
+            Require(_objectives.All(o => o.Status == ObjectiveStatus.Approved) && Valid(ratings));
+            return Evaluate(EvaluationStatus.NotRated, EvaluationStatus.PendingManagerReview,
+                HistoryAction.SelfRated, _employee, daysAgo, i => $"Rated {ratings[i]}/5",
+                (o, i) => o.SelfRating = ratings[i]);
+        }
+
+        // the manager accepts the employee's own ratings
+        public Batch ApproveRatings(double daysAgo) =>
+            Evaluate(EvaluationStatus.PendingManagerReview, EvaluationStatus.Resolved,
+                HistoryAction.ManagerApproved, _manager, daysAgo, _ => null,
+                (o, _) =>
+                {
+                    o.ManagerRating = o.SelfRating;
+                    o.ManagerAccepted = true;
+                    o.ManagerComment = null;
+                });
+
+        public Batch ReEvaluate(double daysAgo, string comment, params int[] ratings)
+        {
+            Require(Valid(ratings));
+            return Evaluate(EvaluationStatus.PendingManagerReview, EvaluationStatus.AwaitingEmployeeResponse,
+                HistoryAction.ManagerReEvaluated, _manager, daysAgo, _ => comment,
+                (o, i) =>
+                {
+                    o.ManagerRating = ratings[i];
+                    o.ManagerAccepted = false;
+                    o.ManagerComment = comment;
+                });
+        }
+
+        public Batch SignOff(double daysAgo) =>
+            Evaluate(EvaluationStatus.AwaitingEmployeeResponse, EvaluationStatus.Resolved,
+                HistoryAction.EmployeeSignedOff, _employee, daysAgo, _ => null, (_, _) => { });
+
+        public Batch RequestReview(double daysAgo, string message) =>
+            Evaluate(EvaluationStatus.AwaitingEmployeeResponse, EvaluationStatus.PendingManagerReview,
+                HistoryAction.EmployeeRequestedReview, _employee, daysAgo, _ => message,
+                (o, _) => o.EmployeeReviewMessage = message);
+
+        private Batch Decide(ObjectiveStatus status, HistoryAction action, User actor, double daysAgo,
+            string? reason = null)
+        {
+            foreach (var o in _objectives)
+            {
+                o.Status = status;
+                o.RejectionReason = reason;
+                if (actor == _manager) o.ReviewedByUserId = _manager.Id;
+                o.UpdatedAt = _now.AddDays(-daysAgo);
+            }
+            return Log(action, actor, daysAgo, _ => reason);
+        }
+
+        private Batch Evaluate(EvaluationStatus from, EvaluationStatus to, HistoryAction action, User actor,
+            double daysAgo, Func<int, string?> note, Action<Objective, int> change)
+        {
+            Require(_objectives.All(o => o.EvaluationStatus == from), action.ToString());
+            for (var i = 0; i < _objectives.Count; i++)
+            {
+                change(_objectives[i], i);
+                _objectives[i].EvaluationStatus = to;
+            }
+            return Log(action, actor, daysAgo, note);
+        }
+
+        private Batch Log(HistoryAction action, User actor, double daysAgo, Func<int, string?>? note = null)
+        {
+            _db.HistoryEntries.AddRange(_objectives.Select((o, i) => new HistoryEntry
+            {
+                UserId = _employee.Id,
+                ObjectiveId = o.Id,
+                ObjectiveTitle = o.Title,
+                Action = action,
+                ActorUserId = actor.Id,
+                Note = note?.Invoke(i),
+                CreatedAt = _now.AddDays(-daysAgo),
+            }));
+            _db.SaveChanges();
+            return this;
+        }
+
+        private bool Valid(int[] ratings) =>
+            ratings.Length == _objectives.Count && ratings.All(r => r is >= 1 and <= 5);
+
+        private void Require(bool allowed,
+            [System.Runtime.CompilerServices.CallerMemberName] string step = "")
+        {
+            if (!allowed)
+                throw new InvalidOperationException($"Seed data for {_employee.Email}: '{step}' is not allowed here.");
+        }
     }
 }
