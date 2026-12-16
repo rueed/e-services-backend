@@ -12,7 +12,7 @@ public sealed class ActivityLogService(IDbContextFactory<AppDbContext> factory, 
     public static readonly string[] Results = ["Attempt", "Success", "Failed", "Denied"];
 
     public static Guid? SessionId(ClaimsPrincipal principal) =>
-        Guid.TryParse(principal.FindFirst("jti")?.Value, out var id) ? id : null;
+        Guid.TryParse(principal.FindFirst("jti")?.Value, out var id) && id != Guid.Empty ? id : null;
 
     // A separate context keeps failed audit writes out of subsequent business transactions.
     private async Task WriteAsync(Func<AppDbContext, Task> stage)
@@ -58,9 +58,8 @@ public sealed class ActivityLogService(IDbContextFactory<AppDbContext> factory, 
     public Task ServiceAsync(User user, Guid? session, string? name, bool allowed) =>
         RecordAsync(user, allowed ? "Service Opened" : "Access Denied", allowed ? "Success" : "Denied", session, name);
 
-    public async Task LogoutAsync(int id, Guid? session, int version)
-    {
-        await WriteAsync(async db =>
+    public Task LogoutAsync(int id, Guid session) =>
+        WriteAsync(async db =>
         {
             var user = await db.Users.AsNoTracking().SingleAsync(u => u.Id == id);
             db.ActivityLogs.Add(new ActivityLog
@@ -69,9 +68,6 @@ public sealed class ActivityLogService(IDbContextFactory<AppDbContext> factory, 
                 SessionId = session, ActivityType = "Logout", Result = "Success", OccurredAt = DateTime.UtcNow
             });
         });
-        await RevokeAsync(id, "Logout", version);
-    }
-
     public Task RevokeAsync(int id, string reason, int? version = null) => CloseAsync(id, reason, version);
 
     public Task ReconcileAsync() => CloseAsync(null, null, null);
@@ -84,8 +80,9 @@ public sealed class ActivityLogService(IDbContextFactory<AppDbContext> factory, 
                        where login.ActivityType == "Login Success" && login.SessionId != null &&
                            (id == null || user.Id == id) && (version == null || login.SessionVersion == version) &&
                            (login.ExpiresAt <= now || login.SessionVersion < user.TokenVersion) &&
+                           !db.RevokedSessions.Any(s => s.SessionId == login.SessionId) &&
                            !db.ActivityLogs.Any(end => end.SessionId == login.SessionId &&
-                               (end.ActivityType == "Session Expired" || end.ActivityType == "Session Revoked"))
+                               (end.ActivityType == "Logout" || end.ActivityType == "Session Expired" || end.ActivityType == "Session Revoked"))
                        select login;
         // The filtered unique index also arbitrates concurrent workers and logout races.
         foreach (var login in await sessions.ToListAsync())

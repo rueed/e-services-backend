@@ -28,7 +28,7 @@ public sealed class AccountRoles(AppDbContext db)
     public async Task ValidateSessionAsync(TokenValidatedContext context)
     {
         var principal = context.Principal;
-        if (principal == null ||
+        if (principal == null || ActivityLogService.SessionId(principal) is not Guid sessionId ||
             !int.TryParse(principal.FindFirstValue("userId"), out var userId) ||
             !int.TryParse(principal.FindFirstValue(TokenService.TokenVersionClaim), out var tokenVersion))
         {
@@ -37,7 +37,8 @@ public sealed class AccountRoles(AppDbContext db)
         }
 
         var account = await db.Users.Where(user =>
-                user.Id == userId && user.IsActive && !user.IsDeleted && user.TokenVersion == tokenVersion)
+                user.Id == userId && user.IsActive && !user.IsDeleted && user.TokenVersion == tokenVersion &&
+                !db.RevokedSessions.Any(session => session.SessionId == sessionId))
             .Select(user => new
             {
                 IsAdmin = Administrators.Any(link => link.EmployeeCode == user.EmployeeCode)

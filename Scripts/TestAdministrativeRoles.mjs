@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { pbkdf2Sync, randomBytes } from 'node:crypto';
+import { createHmac, pbkdf2Sync, randomBytes } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -323,7 +323,39 @@ try {
   assert.equal(demoted.user.role, null);
   assert.equal(demoted.user.isManager, true);
   assert.equal(demoted.user.id, managerUser.id);
-  await expectStatus(204, 'POST', 'auth/logout', demoted.token);
+  const deviceB = await login(emailFor(manager));
+  const logoutId = claims(demoted.token).jti;
+  assert.notEqual(logoutId, claims(deviceB.token).jti);
+  for (const device of [demoted, deviceB])
+    await expectStatus(200, 'GET', 'auth/me', device.token);
+
+  for (const change of [{ exp: Math.floor(Date.now() / 1000) - 2, nbf: 0 },
+                        { jti: undefined }, { jti: 'invalid' }, { jti: '00000000-0000-0000-0000-000000000000' }]) {
+    const payload = Buffer.from(JSON.stringify({ ...claims(deviceB.token), ...change })).toString('base64url');
+    const input = deviceB.token.split('.')[0] + '.' + payload;
+    const signature = createHmac('sha256', jwtKey).update(input).digest('base64url');
+    await expectStatus(401, 'GET', 'auth/me', input + '.' + signature);
+  }
+
+  sql("ALTER TABLE dbo.RevokedSessions ADD CONSTRAINT CK_TestFailure CHECK (SessionId <> '" + logoutId + "')");
+  try {
+    await expectStatus(500, 'POST', 'auth/logout', demoted.token);
+    await expectStatus(200, 'GET', 'auth/me', demoted.token);
+    assert.equal(sql("SELECT COUNT(*) FROM dbo.ActivityLogs WHERE ActivityType='Logout' AND SessionId='" + logoutId + "'"), '0');
+  } finally {
+    sql('ALTER TABLE dbo.RevokedSessions DROP CONSTRAINT CK_TestFailure');
+  }
+  const attempts = await Promise.all(Array.from({ length: 5 }, () => request('POST', 'auth/logout', demoted.token)));
+  assert.deepEqual(attempts.map(r => r.status).sort(), [204, 401, 401, 401, 401]);
+  assert.equal(sql("SELECT COUNT(*) FROM dbo.RevokedSessions WHERE SessionId='" + logoutId + "'"), '1');
+  await expectStatus(401, 'POST', 'auth/logout', demoted.token);
+  await expectStatus(401, 'GET', 'auth/me', demoted.token);
+  await expectStatus(200, 'GET', 'auth/me', deviceB.token);
+  const deviceA = await login(emailFor(manager));
+  assert.notEqual(claims(deviceA.token).jti, logoutId);
+  assert.equal(claims(deviceA.token).tokenVersion, claims(demoted.token).tokenVersion);
+  await expectStatus(200, 'GET', 'auth/me', deviceA.token);
+  console.log('PASS independent sessions, concurrent logout, failed persistence, expiration and jti checks');
   await expectStatus(401, 'GET', 'auth/me', demoted.token);
   const h = await login(halaEmail, originalPasswordVerified ? seededPassword : password);
   const newCode = 'TEST-C-' + suffix;
@@ -359,7 +391,14 @@ try {
   await expectStatus(403, 'PUT', managerPath + '/status', (await login(emailFor(manager))).token, { isActive: false });
   await expectStatus(400, 'PUT', managerPath + '/status', h.token, {});
   const beforeStatus = await login(emailFor(manager));
+  for (const device of [deviceA, deviceB])
+    await expectStatus(200, 'GET', 'auth/me', device.token);
   await expectStatus(204, 'PUT', managerPath + '/status', h.token, { isActive: false });
+  for (const device of [deviceA, deviceB]) {
+    await expectStatus(401, 'GET', 'auth/me', device.token);
+    assert.equal(sql("SELECT COUNT(*) FROM dbo.ActivityLogs WHERE ActivityType='Session Revoked' AND Details='Account deactivated' AND SessionId='" + claims(device.token).jti + "'"), '1');
+  }
+  assert.equal(sql("SELECT COUNT(*) FROM dbo.ActivityLogs WHERE SessionId='" + logoutId + "' AND ActivityType IN ('Session Expired','Session Revoked')"), '0');
   await expectStatus(401, 'GET', 'auth/me', beforeStatus.token);
   await expectStatus(401, 'POST', 'auth/login', null, { email: emailFor(manager), password });
   await expectStatus(204, 'PUT', managerPath + '/status', h.token, { isActive: true });
@@ -394,7 +433,7 @@ try {
   assert.equal(sql("SELECT COUNT(*) FROM dbo.Objectives WHERE UserId=" + managerUser.id +
     " AND Title='Historical " + suffix + "'"), '1');
   assert.throws(() => sql("UPDATE dbo.Users SET IsActive=1 WHERE EmployeeCode='" + manager + "'"), /CK_Users_DeletionState/);
-  for (const [token, reason] of [[regular.token, 'Role changed'], [demoted.token, 'Logout'],
+  for (const [token, reason] of [[regular.token, 'Role changed'],
       [beforeStatus.token, 'Account deactivated'], [beforeDelete.token, 'Soft deletion']]) {
     const events = sql("SELECT COUNT(*) FROM dbo.ActivityLogs WHERE SessionId='" + claims(token).jti +
       "' AND ActivityType='Session Revoked' AND Details='" + reason + "'");

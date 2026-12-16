@@ -314,6 +314,29 @@ namespace PerformanceApi.Migrations
                     b.ToTable("PasswordSetupTokens");
                 });
 
+            modelBuilder.Entity("PerformanceApi.Models.RevokedSession", b =>
+                {
+                    b.Property<Guid>("SessionId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("ExpiresAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime>("RevokedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int>("UserId")
+                        .HasColumnType("int");
+
+                    b.HasKey("SessionId");
+
+                    b.HasIndex("ExpiresAt");
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("RevokedSessions");
+                });
+
             modelBuilder.Entity("PerformanceApi.Models.RoleEntity", b =>
                 {
                     b.Property<int>("RoleId")
@@ -689,6 +712,15 @@ namespace PerformanceApi.Migrations
                         .IsRequired();
 
                     b.Navigation("User");
+                });
+
+            modelBuilder.Entity("PerformanceApi.Models.RevokedSession", b =>
+                {
+                    b.HasOne("PerformanceApi.Models.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("PerformanceApi.Models.ServicesPermission", b =>

@@ -12,6 +12,7 @@ public class AppDbContext : DbContext
     {
     }
 
+    public DbSet<RevokedSession> RevokedSessions => Set<RevokedSession>();
     public DbSet<ActivityLog> ActivityLogs => Set<ActivityLog>();
 
     private void CheckActivityChanges()
@@ -57,6 +58,14 @@ public class AppDbContext : DbContext
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
+
+        modelBuilder.Entity<RevokedSession>(session =>
+        {
+            session.HasKey(x => x.SessionId);
+            session.Property(x => x.SessionId).ValueGeneratedNever();
+            session.HasOne<User>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.NoAction);
+            session.HasIndex(x => x.ExpiresAt);
+        });
 
         modelBuilder.Entity<ActivityLog>(log =>
         {

@@ -1,4 +1,4 @@
-﻿using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -64,14 +64,24 @@ public class AuthController : ControllerBase
             return Unauthorized();
         }
 
-        var updated = await _db.Users
-            .Where(user => user.Id == userId && user.IsActive && !user.IsDeleted && user.TokenVersion == tokenVersion)
-            .ExecuteUpdateAsync(setters => setters
-                .SetProperty(user => user.TokenVersion, user => user.TokenVersion + 1), cancellationToken);
+        if (ActivityLogService.SessionId(User) is not Guid sessionId ||
+            !long.TryParse(User.FindFirst("exp")?.Value, out var expiration))
+            return Unauthorized();
 
-        if (updated != 1) return Unauthorized();
+        var expiresAt = DateTimeOffset.FromUnixTimeSeconds(expiration).UtcDateTime;
+        // Hold the key range through the insert so simultaneous requests have one winner.
+        var inserted = await _db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO [RevokedSessions] ([SessionId], [UserId], [RevokedAt], [ExpiresAt])
+            SELECT {sessionId}, {userId}, SYSUTCDATETIME(), {expiresAt}
+            WHERE EXISTS (SELECT 1 FROM [Users] WHERE [Id] = {userId} AND [IsActive] = 1
+                AND [IsDeleted] = 0 AND [TokenVersion] = {tokenVersion})
+            AND NOT EXISTS (SELECT 1 FROM [RevokedSessions] WITH (UPDLOCK, HOLDLOCK)
+                WHERE [SessionId] = {sessionId})
+            """, cancellationToken);
 
-        await _activity.LogoutAsync(userId, ActivityLogService.SessionId(User), tokenVersion);
+        if (inserted != 1) return Unauthorized();
+
+        await _activity.LogoutAsync(userId, sessionId);
         return NoContent();
     }
 
