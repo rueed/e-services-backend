@@ -182,7 +182,7 @@ public class ObjectivesController : ControllerBase
             .FirstOrDefaultAsync();
 
         var list = await _context.Objectives
-            .Where(o => _context.Users.Any(u => u.Id == o.UserId && u.ManagerCode == managerCode))
+            .Where(o => _context.Users.Any(u => u.Id == o.UserId && u.ManagerCode == managerCode && u.IsActive))
             .OrderByDescending(o => o.CreatedAt)
             .ToListAsync();
 
