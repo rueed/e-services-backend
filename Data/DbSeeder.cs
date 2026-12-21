@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
 using PerformanceApi.Models;
 using TimeSheetSystem.Models;
 
@@ -183,6 +184,15 @@ public static class DbSeeder
                 {
                     EmployeeCode = u.EmployeeCode, Service = service, IsAllowed = !blocked.Contains((u, service))
                 });
+
+        // Overtime is added to the service catalog the way an admin adds a service in Service Management:
+        // enabled and open to everyone. Admins can then restrict, disable, rename or delete it there,
+        // and the dashboard follows the catalog.
+        if (!db.ConfiguredServices.IgnoreQueryFilters().Any(s => s.Name == "Overtime"))
+            db.ConfiguredServices.Add(new ConfiguredService
+            {
+                Name = "Overtime", DisplayName = "Overtime", IsEnabled = true, Restricted = false
+            });
         db.SaveChanges();
 
         // ---------------------------------------------------------------- objectives

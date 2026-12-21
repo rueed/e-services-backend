@@ -29,12 +29,13 @@ internal static class OvertimeQueries
     internal static IQueryable<OvertimeRequest> Filter(AppDbContext db, IQueryable<OvertimeRequest> requests,
         OvertimeFilters filters, ListView view, DateTime monthStart)
     {
-        if (view is ListView.Employee or ListView.FollowUp or ListView.History)
-        {
-            var monthEnd = monthStart.AddMonths(1);
+        var monthEnd = monthStart.AddMonths(1);
+        // My Submissions shows only the requests worked in the selected month, whatever their status
+        if (view == ListView.Employee)
+            requests = requests.Where(r => r.StartDateTime < monthEnd && r.EndDateTime > monthStart);
+        else if (view is ListView.FollowUp or ListView.History)
             requests = requests.Where(r => r.Status != "Approved" ||
                 (r.StartDateTime < monthEnd && r.EndDateTime > monthStart));
-        }
         if (filters.ProjectId.HasValue)
             requests = requests.Where(r => r.ProjectId == filters.ProjectId);
         if (filters.OvertimeType != null)

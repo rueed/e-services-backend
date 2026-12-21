@@ -15,11 +15,13 @@ public class OvertimeController : ControllerBase
 {
     private readonly OvertimeService _service;
     private readonly AppDbContext _db;
+    private readonly AccountRoles _roles;
 
-    public OvertimeController(OvertimeService service, AppDbContext db)
+    public OvertimeController(OvertimeService service, AppDbContext db, AccountRoles roles)
     {
         _service = service;
         _db = db;
+        _roles = roles;
     }
 
     // Retrieve the authenticated user's ID from the JWT token.
@@ -39,18 +41,15 @@ public class OvertimeController : ControllerBase
             return id;
         }
     }
-    /*This method returns true when : 
-    *The employee exists.
-    *The employee is active.
-    *There is no permission record explicitly denying them access to Overtime
-    */
+    // Overtime is a catalog service: the admin adds it in Service Management, can disable or restrict it,
+    // and the same rule decides whether the dashboard shows it (ServicesController).
     private async Task<bool> CanUseOvertimeAsync(int employeeId)
     {
-        return await _db.Users.AnyAsync(user =>
-            user.Id == employeeId && user.IsActive &&
-            !_db.ServicesPermissions.Any(permission =>
-                permission.EmployeeCode == user.EmployeeCode &&
-                permission.Service == "Overtime" && !permission.IsAllowed));
+        var employeeCode = await _db.Users
+            .Where(user => user.Id == employeeId && user.IsActive && !user.IsDeleted)
+            .Select(user => user.EmployeeCode).SingleOrDefaultAsync();
+        return employeeCode != null &&
+            await _roles.CanAccessServiceAsync(employeeCode, "Overtime", HttpContext.RequestAborted);
     }
 
     [HttpGet("notification-counts")]

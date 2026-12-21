@@ -14,6 +14,10 @@ public class ServicesController : ControllerBase
     private readonly AppDbContext _db;
     private readonly AccountRoles _roles;
 
+    // Catalog services that have their own pages in the app. Each shows on the dashboard only while the
+    // admin keeps it in the service catalog, enabled, and the user may access it (Service Management).
+    private static readonly string[] BuiltInPages = ["Performance", "Timesheet", "Overtime"];
+
     public ServicesController(AppDbContext db, AccountRoles roles)
     {
         _db = db;
@@ -33,7 +37,7 @@ public class ServicesController : ControllerBase
             return Unauthorized();
 
         var services = await _db.ConfiguredServices
-            .Where(service => service.IsEnabled && service.Name != "Performance" && service.Name != "Timesheet" &&
+            .Where(service => service.IsEnabled && !BuiltInPages.Contains(service.Name) &&
                 (!service.Restricted || _db.ServicesPermissions.Any(permission => permission.EmployeeCode == employeeCode &&
                     permission.IsAllowed && EF.Functions.Collate(permission.Service, "Latin1_General_100_CI_AS") == service.Name)))
             .OrderBy(service => service.Name)
@@ -62,16 +66,13 @@ public class ServicesController : ControllerBase
         bool isManager = await _db.Users.AnyAsync(u =>
             u.ManagerCode == user.EmployeeCode && u.IsActive);
 
-        bool isProjectManager = await _db.Users.AnyAsync(u =>
-            u.ProjectManagerCode == user.EmployeeCode && u.IsActive);
-
         var services = new List<object>();
 
         var enabled = await _db.ConfiguredServices
-            .Where(s => s.IsEnabled && (s.Name == "Performance" || s.Name == "Timesheet"))
+            .Where(s => s.IsEnabled && BuiltInPages.Contains(s.Name))
             .Select(s => s.Name).ToListAsync(HttpContext.RequestAborted);
 
-        foreach (var name in new[] { "Performance", "Timesheet" })
+        foreach (var name in BuiltInPages)
         {
             if (!enabled.Contains(name, StringComparer.OrdinalIgnoreCase)) continue;
 
@@ -83,15 +84,6 @@ public class ServicesController : ControllerBase
                         isSelected, hasAccess = canAccess, canSubmit = canAccess, canApprove = isManager })
                     .SingleAsync(HttpContext.RequestAborted));
         }
-        // Overtime is not in the service catalog yet: everyone may use it unless an admin blocked them,
-        // the same rule OvertimeController checks
-        bool canSubmitOvertime = !await _db.ServicesPermissions.AnyAsync(permission =>
-            permission.EmployeeCode == user.EmployeeCode && permission.Service == "Overtime" && !permission.IsAllowed,
-            HttpContext.RequestAborted);
-        if (canSubmitOvertime || isManager || isProjectManager)
-            services.Add(new { serviceId = "Overtime", name = "Overtime", displayName = "Overtime", restricted = false,
-                isSelected = false, hasAccess = canSubmitOvertime, canSubmit = canSubmitOvertime, canApprove = isManager });
-
         return Ok(services);
     }
 }
