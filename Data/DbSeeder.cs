@@ -135,7 +135,7 @@ public static class DbSeeder
         // EMP002 must stay the only Admin: a migration and Scripts/TestAdministrativeRoles.mjs rely on it
         db.UsersRoles.Add(new UsersRole { EmployeeCode = admin.EmployeeCode, RoleId = 1 });
 
-        // no row = allowed, so only the blocked services need one
+        // Missing and false rows are unselected. Only restricted services require a selection.
         db.ServicesPermissions.AddRange(
             new ServicesPermission { EmployeeCode = laith.EmployeeCode, Service = "Performance", IsAllowed = false },
             new ServicesPermission { EmployeeCode = mona.EmployeeCode, Service = "Timesheet", IsAllowed = false });

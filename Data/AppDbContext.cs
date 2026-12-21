@@ -14,22 +14,28 @@ public class AppDbContext : DbContext
 
     public DbSet<RevokedSession> RevokedSessions => Set<RevokedSession>();
     public DbSet<ActivityLog> ActivityLogs => Set<ActivityLog>();
+    public DbSet<BrowserSessionGroup> BrowserSessionGroups => Set<BrowserSessionGroup>();
+    public DbSet<BrowserGroupSession> BrowserGroupSessions => Set<BrowserGroupSession>();
 
-    private void CheckActivityChanges()
+    public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
+
+    private void CheckAppendOnlyLogs()
     {
+        if (ChangeTracker.Entries<AuditLog>().Any(e => e.State is EntityState.Modified or EntityState.Deleted))
+            throw new InvalidOperationException("Audit logs are append-only.");
         if (ChangeTracker.Entries<ActivityLog>().Any(e => e.State is EntityState.Modified or EntityState.Deleted))
             throw new InvalidOperationException("Activity logs are append-only.");
     }
 
     public override int SaveChanges(bool acceptAllChangesOnSuccess)
     {
-        CheckActivityChanges();
+        CheckAppendOnlyLogs();
         return base.SaveChanges(acceptAllChangesOnSuccess);
     }
 
     public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
     {
-        CheckActivityChanges();
+        CheckAppendOnlyLogs();
         return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
     }
 
@@ -45,6 +51,9 @@ public class AppDbContext : DbContext
     public DbSet<RoleEntity> Roles => Set<RoleEntity>();
     public DbSet<UsersRole> UsersRoles => Set<UsersRole>();
     public DbSet<ServicesPermission> ServicesPermissions => Set<ServicesPermission>();
+    public IQueryable<ServicesPermission> EligibleSelections => ServicesPermissions
+        .Where(p => p.IsAllowed && p.User!.IsActive && !p.User.IsDeleted);
+
     public DbSet<ConfiguredService> ConfiguredServices => Set<ConfiguredService>();
 
     // Sereen: Timesheet and Project Management
@@ -59,12 +68,47 @@ public class AppDbContext : DbContext
     {
         base.OnModelCreating(modelBuilder);
 
+        modelBuilder.Entity<AuditLog>(log =>
+        {
+            log.HasIndex(x => new { x.OccurredAt, x.Id });
+            log.HasIndex(x => new { x.Action, x.OccurredAt, x.Id });
+            log.HasIndex(x => new { x.EntityType, x.OccurredAt, x.Id });
+            log.HasIndex(x => new { x.PerformedByUserId, x.OccurredAt, x.Id });
+            log.HasIndex(x => new { x.EntityType, x.EntityId, x.OccurredAt, x.Id });
+        });
+
         modelBuilder.Entity<RevokedSession>(session =>
         {
             session.HasKey(x => x.SessionId);
             session.Property(x => x.SessionId).ValueGeneratedNever();
             session.HasOne<User>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.NoAction);
             session.HasIndex(x => x.ExpiresAt);
+        });
+
+        modelBuilder.Entity<BrowserSessionGroup>(group =>
+        {
+            group.ToTable("BrowserSessionGroups");
+            group.HasKey(value => value.Id);
+            group.Property(value => value.Id).ValueGeneratedNever();
+            group.Property(value => value.SecretHash).HasColumnType("binary(32)").IsRequired();
+            group.Property(value => value.CreatedAt).HasColumnType("datetime2");
+            group.Property(value => value.ExpiresAt).HasColumnType("datetime2");
+            group.Property(value => value.RevokedAt).HasColumnType("datetime2");
+            group.HasIndex(value => value.SecretHash).IsUnique();
+            group.HasIndex(value => value.ExpiresAt);
+        });
+
+        modelBuilder.Entity<BrowserGroupSession>(session =>
+        {
+            session.ToTable("BrowserGroupSessions");
+            session.HasKey(value => value.SessionId);
+            session.Property(value => value.SessionId).ValueGeneratedNever();
+            session.HasOne<BrowserSessionGroup>().WithMany().HasForeignKey(value => value.BrowserGroupId)
+                .OnDelete(DeleteBehavior.NoAction);
+            session.HasOne<User>().WithMany().HasForeignKey(value => value.UserId)
+                .OnDelete(DeleteBehavior.NoAction);
+            session.HasIndex(value => new { value.BrowserGroupId, value.ExpiresAt });
+            session.HasIndex(value => value.UserId);
         });
 
         modelBuilder.Entity<ActivityLog>(log =>
@@ -242,7 +286,13 @@ public class AppDbContext : DbContext
             entity.ToTable("ServiceCatalog", "dbo");
             entity.HasKey(service => service.Name);
             entity.Property(service => service.IsEnabled).HasDefaultValue(true);
+            entity.Property(service => service.Restricted).HasDefaultValue(false);
             entity.Property(service => service.Name).HasMaxLength(100).UseCollation("Latin1_General_100_CI_AS");
+            entity.Property(service => service.DisplayName).IsRequired().HasMaxLength(100)
+                .UseCollation("Latin1_General_100_CI_AS");
+            entity.Property(service => service.IsDeleted).HasDefaultValue(false);
+            entity.HasIndex(service => service.DisplayName).IsUnique().HasFilter("[IsDeleted] = 0");
+            entity.HasQueryFilter(service => !service.IsDeleted);
         });
 
         // Jana: Password Setup OTP

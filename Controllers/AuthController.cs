@@ -10,6 +10,7 @@ using PerformanceApi.Services;
 namespace PerformanceApi.Controllers;
 
 [ApiController]
+[ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 [Route("api/auth")]
 public class AuthController : ControllerBase
 {
@@ -17,22 +18,44 @@ public class AuthController : ControllerBase
     private readonly TokenService _tokens;
     private readonly ActivityLogService _activity;
     private readonly AccountRoles _roles;
+    private readonly BrowserSessionGroupService _browserGroups;
     private readonly PasswordHasher<User> _hasher = new();
 
-    public AuthController(AppDbContext db, TokenService tokens, AccountRoles roles, ActivityLogService activity)
+    public AuthController(AppDbContext db, TokenService tokens, AccountRoles roles, ActivityLogService activity,
+        BrowserSessionGroupService browserGroups)
     {
         _db = db;
         _tokens = tokens;
         _roles = roles;
         _activity = activity;
+        _browserGroups = browserGroups;
     }
 
+    [AllowAnonymous]
+    [HttpPost("browser-session-group")]
+    public async Task<IActionResult> EstablishBrowserGroup(CancellationToken cancellationToken)
+    {
+        var expiresAt = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.AddHours(8).ToUnixTimeSeconds()).UtcDateTime;
+        await using var transaction = await _db.Database.BeginTransactionAsync(cancellationToken);
+        var group = await _browserGroups.ResolveAsync(
+            Request.Cookies[AuthCookie.BrowserGroupName], expiresAt, cancellationToken);
+        // A second tab only needs the existing cookie. Do not renew a group
+        // or write its expiry index before credentials have been verified.
+        if (_db.Entry(group.Group).State == EntityState.Added)
+            await _db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        Response.Cookies.Append(AuthCookie.BrowserGroupName, group.CookieValue,
+            AuthCookie.Options(new DateTimeOffset(group.Group.ExpiresAt, TimeSpan.Zero)));
+        return NoContent();
+    }
+
+    [AllowAnonymous]
     [HttpPost("login")]
-    public async Task<ActionResult<LoginResponseDto>> Login(LoginRequestDto request)
+    public async Task<ActionResult<LoginResponseDto>> Login(LoginRequestDto request, CancellationToken cancellationToken)
     {
         var submitted = DateTime.UtcNow;
         var user = await _db.Users
-            .FirstOrDefaultAsync(u => u.Email == request.Email.Trim());
+            .FirstOrDefaultAsync(u => u.Email == request.Email.Trim(), cancellationToken);
 
         await _activity.LoginAttemptAsync(user, request.Email.Trim(), submitted);
         if (user == null || !user.IsActive || user.IsDeleted || string.IsNullOrEmpty(user.PasswordHash) ||
@@ -42,14 +65,35 @@ public class AuthController : ControllerBase
             return Unauthorized("Invalid email or password");
         }
 
-        var role = await GetRoleAsync(user);
-        var issued = _tokens.CreateToken(user, role);
-        var dto = await ToDtoAsync(user, role);
-        await _activity.LoginSuccessAsync(user, issued.SessionId, issued.ExpiresAt);
+        var role = await GetRoleAsync(user, cancellationToken);
+        var dto = await ToDtoAsync(user, role, cancellationToken);
 
+        var expiresAt = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.AddHours(8).ToUnixTimeSeconds()).UtcDateTime;
+        await using var transaction = await _db.Database.BeginTransactionAsync(cancellationToken);
+        var group = await _browserGroups.ResolveAsync(
+            Request.Cookies[AuthCookie.BrowserGroupName], expiresAt, cancellationToken);
+        // Renew only during authenticated session insertion, under the group lock.
+        if (group.Group.ExpiresAt < expiresAt) group.Group.ExpiresAt = expiresAt;
+        var issued = _tokens.CreateToken(user, role, group.Group.Id, expiresAt);
+        _db.BrowserGroupSessions.Add(new BrowserGroupSession
+        {
+            SessionId = issued.SessionId,
+            BrowserGroupId = group.Group.Id,
+            UserId = user.Id,
+            CreatedAt = DateTime.UtcNow,
+            ExpiresAt = issued.ExpiresAt
+        });
+        ActivityLogService.StageLoginSuccess(_db, user, issued.SessionId, issued.ExpiresAt);
+        await _db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+
+        Response.Cookies.Append(AuthCookie.BrowserGroupName, group.CookieValue,
+            AuthCookie.Options(new DateTimeOffset(group.Group.ExpiresAt, TimeSpan.Zero)));
+        Response.Cookies.Append(AuthCookie.SessionName(issued.SessionId), issued.Token,
+            AuthCookie.Options(new DateTimeOffset(issued.ExpiresAt, TimeSpan.Zero)));
         return Ok(new LoginResponseDto
         {
-            Token = issued.Token,
+            SessionId = issued.SessionId,
             User = dto
         });
     }
@@ -58,31 +102,80 @@ public class AuthController : ControllerBase
     [HttpPost("logout")]
     public async Task<IActionResult> Logout(CancellationToken cancellationToken)
     {
-        if (!int.TryParse(User.FindFirst("userId")?.Value, out var userId) ||
-            !int.TryParse(User.FindFirst(TokenService.TokenVersionClaim)?.Value, out var tokenVersion))
+        if (CurrentSession() is not { } session ||
+            !BrowserSessionGroupService.TryHashCookie(Request.Cookies[AuthCookie.BrowserGroupName], out var secretHash))
+            return Unauthorized();
+
+        await using var transaction = await _db.Database.BeginTransactionAsync(cancellationToken);
+        await BrowserSessionGroupService.AcquireLockAsync(_db, session.BrowserGroupId, cancellationToken);
+        var group = await _db.BrowserSessionGroups.SingleOrDefaultAsync(value =>
+            value.Id == session.BrowserGroupId && value.SecretHash == secretHash &&
+            value.RevokedAt == null && value.ExpiresAt > DateTime.UtcNow,
+            cancellationToken);
+        if (group == null) return Unauthorized();
+
+        var members = await _db.BrowserGroupSessions.Where(value => value.BrowserGroupId == group.Id)
+            .OrderBy(value => value.SessionId).ToListAsync(cancellationToken);
+        if (!members.Any(value => value.SessionId == session.SessionId && value.UserId == session.UserId &&
+                value.ExpiresAt > DateTime.UtcNow) ||
+            await _db.RevokedSessions.AnyAsync(value => value.SessionId == session.SessionId, cancellationToken))
+            return Unauthorized();
+
+        var now = DateTime.UtcNow;
+        var activeMembers = members.Where(value => value.ExpiresAt > now).ToArray();
+        var alreadyRevoked = await _db.RevokedSessions.Where(value => activeMembers.Select(member => member.SessionId)
+                .Contains(value.SessionId)).Select(value => value.SessionId).ToListAsync(cancellationToken);
+        var sessionsToRevoke = activeMembers.Where(value => !alreadyRevoked.Contains(value.SessionId)).ToArray();
+        var users = await _db.Users.Where(user => sessionsToRevoke.Select(value => value.UserId).Contains(user.Id))
+            .ToDictionaryAsync(user => user.Id, cancellationToken);
+        if (!users.TryGetValue(session.UserId, out var initiatingUser) || !initiatingUser.IsActive ||
+            initiatingUser.IsDeleted || initiatingUser.TokenVersion != session.TokenVersion)
+            return Unauthorized();
+
+        var closedSessions = await _db.ActivityLogs.Where(log =>
+                sessionsToRevoke.Select(value => value.SessionId).Contains(log.SessionId!.Value) &&
+                (log.ActivityType == "Logout" || log.ActivityType == "Session Expired" ||
+                 log.ActivityType == "Session Revoked"))
+            .Select(log => log.SessionId!.Value).Distinct().ToListAsync(cancellationToken);
+        if (closedSessions.Contains(session.SessionId)) return Unauthorized();
+
+        _db.RevokedSessions.AddRange(sessionsToRevoke.Select(value => new RevokedSession
         {
-            return Unauthorized();
-        }
+            SessionId = value.SessionId,
+            UserId = value.UserId,
+            RevokedAt = now,
+            ExpiresAt = value.ExpiresAt
+        }));
+        group.RevokedAt = now;
 
-        if (ActivityLogService.SessionId(User) is not Guid sessionId ||
-            !long.TryParse(User.FindFirst("exp")?.Value, out var expiration))
-            return Unauthorized();
+        var otherSessions = sessionsToRevoke.Where(value => value.SessionId != session.SessionId &&
+                users.ContainsKey(value.UserId) && !closedSessions.Contains(value.SessionId))
+            .Select(value => (value.SessionId, users[value.UserId]));
+        ActivityLogService.StageBrowserWideLogout(_db, initiatingUser, session.SessionId, otherSessions);
+        await _db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
 
-        var expiresAt = DateTimeOffset.FromUnixTimeSeconds(expiration).UtcDateTime;
-        // Hold the key range through the insert so simultaneous requests have one winner.
-        var inserted = await _db.Database.ExecuteSqlInterpolatedAsync($"""
-            INSERT INTO [RevokedSessions] ([SessionId], [UserId], [RevokedAt], [ExpiresAt])
-            SELECT {sessionId}, {userId}, SYSUTCDATETIME(), {expiresAt}
-            WHERE EXISTS (SELECT 1 FROM [Users] WHERE [Id] = {userId} AND [IsActive] = 1
-                AND [IsDeleted] = 0 AND [TokenVersion] = {tokenVersion})
-            AND NOT EXISTS (SELECT 1 FROM [RevokedSessions] WITH (UPDLOCK, HOLDLOCK)
-                WHERE [SessionId] = {sessionId})
-            """, cancellationToken);
-
-        if (inserted != 1) return Unauthorized();
-
-        await _activity.LogoutAsync(userId, sessionId);
+        foreach (var member in members)
+            Response.Cookies.Delete(AuthCookie.SessionName(member.SessionId), AuthCookie.Options());
+        Response.Cookies.Delete(AuthCookie.BrowserGroupName, AuthCookie.Options());
         return NoContent();
+    }
+
+    private readonly record struct Session(int UserId, Guid SessionId, Guid BrowserGroupId,
+        int TokenVersion, DateTime ExpiresAt);
+
+    private Session? CurrentSession()
+    {
+        if (User.Identity?.IsAuthenticated != true ||
+            !int.TryParse(User.FindFirst("userId")?.Value, out var userId) ||
+            !int.TryParse(User.FindFirst(TokenService.TokenVersionClaim)?.Value, out var tokenVersion) ||
+            !Guid.TryParse(User.FindFirst(TokenService.BrowserGroupClaim)?.Value, out var browserGroupId) ||
+            ActivityLogService.SessionId(User) is not Guid sessionId ||
+            !long.TryParse(User.FindFirst("exp")?.Value, out var expiration))
+            return null;
+
+        return new Session(userId, sessionId, browserGroupId, tokenVersion,
+            DateTimeOffset.FromUnixTimeSeconds(expiration).UtcDateTime);
     }
 
     [Authorize]
@@ -103,19 +196,19 @@ public class AuthController : ControllerBase
             return Unauthorized();
         }
 
+        Response.Headers["X-Session-Id"] = ActivityLogService.SessionId(User).ToString();
         return Ok(await ToDtoAsync(user, await GetRoleAsync(user)));
     }
 
-    private async Task<string?> GetRoleAsync(User user) =>
-        await _roles.IsAdminAsync(user.EmployeeCode) ? AccountRoles.Admin : null;
+    private async Task<string?> GetRoleAsync(User user, CancellationToken cancellationToken = default) =>
+        await _roles.IsAdminAsync(user.EmployeeCode, cancellationToken) ? AccountRoles.Admin : null;
 
-    private async Task<UserDto> ToDtoAsync(User user, string? role)
+    private async Task<UserDto> ToDtoAsync(User user, string? role, CancellationToken cancellationToken = default)
     {
 
         bool isManager = await _db.Users.AnyAsync(u =>
             u.ManagerCode == user.EmployeeCode &&
-            u.IsActive
-        );
+            u.IsActive, cancellationToken);
 
         return new UserDto
         {

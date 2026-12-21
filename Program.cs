@@ -17,23 +17,29 @@ builder.Services.AddControllers()
     .AddJsonOptions(options =>
         options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
 
-// CORS: lets the React app (port 5173) call this API.
-builder.Services.AddCors(options =>
+var trustedOrigins = builder.Configuration.GetSection("Cors:TrustedOrigins").Get<string[]>()
+    ?? (builder.Environment.IsDevelopment()
+        ? ["https://localhost:5173", "https://localhost:5174"]
+        : Array.Empty<string>());
+foreach (var origin in trustedOrigins)
 {
-    options.AddPolicy("Frontend", policy =>
-       policy.WithOrigins(
-    "http://localhost:5173",
-    "http://localhost:5174") // هون بنسمحل للفرونت الموجود ع localhast:5173 انه يوصل للباك اند
-              .AllowAnyHeader()
-              .AllowAnyMethod());
-});
+    if (!Uri.TryCreate(origin, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps ||
+        origin != uri.GetLeftPart(UriPartial.Authority) || uri.UserInfo.Length != 0 || origin.Contains('*'))
+        throw new InvalidOperationException("Cors:TrustedOrigins requires exact HTTPS origins without trailing slashes.");
+}
+builder.Services.AddCors(options => options.AddPolicy("Frontend", policy =>
+    policy.WithOrigins(trustedOrigins).AllowCredentials().WithExposedHeaders("X-Session-Id")
+        .WithHeaders("Content-Type", "X-CSRF", "X-Session-Id")
+        .WithMethods("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE")));
 
 // One database for the whole project. The connection string lives in
 // appsettings.Development.json (never committed).
 builder.Services.AddDbContextFactory<AppDbContext>(options =>
     options.UseSqlServer(builder.Configuration.GetConnectionString("DefaultConnection")));
 builder.Services.AddScoped<TokenService>();
+builder.Services.AddScoped<BrowserSessionGroupService>();
 builder.Services.AddScoped<ActivityLogService>();
+builder.Services.AddScoped<AuditLogService>();
 builder.Services.AddHostedService<SessionExpiryWorker>();
 builder.Services.AddScoped<AccountRoles>();
 builder.Services.AddSingleton<EmailService>();
@@ -59,6 +65,21 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
         options.MapInboundClaims = false;
         options.Events = new JwtBearerEvents
         {
+            OnMessageReceived = context =>
+            {
+                // A per-tab selector chooses one HttpOnly session cookie. The selector
+                // is not a credential, and no other cookie or Authorization header is a fallback.
+                var selector = context.Request.Headers["X-Session-Id"].ToString();
+                if (!Guid.TryParse(selector, out var sessionId) || sessionId == Guid.Empty)
+                {
+                    context.NoResult();
+                    return Task.CompletedTask;
+                }
+
+                context.Token = context.Request.Cookies[AuthCookie.SessionName(sessionId)];
+                if (string.IsNullOrWhiteSpace(context.Token)) context.NoResult();
+                return Task.CompletedTask;
+            },
             OnTokenValidated = context => context.HttpContext.RequestServices
                 .GetRequiredService<AccountRoles>().ValidateSessionAsync(context)
         };
@@ -118,12 +139,40 @@ if (app.Environment.IsDevelopment())
 // Request pipeline
 app.UseMiddleware<ExceptionMiddleware>();
 
-app.UseHttpsRedirection();
+if (!app.Environment.IsDevelopment()) app.UseHsts();
+app.Use(async (context, next) =>
+{
+    if (!context.Request.IsHttps)
+    {
+        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+        return;
+    }
+    await next();
+});
 
 app.UseCors("Frontend");
 
 app.UseAuthentication();
 app.UseAuthorization();
+
+// Browsers cannot send this non-simple header cross-origin without a CORS preflight.
+app.Use(async (context, next) =>
+{
+    var request = context.Request;
+    if (!HttpMethods.IsGet(request.Method) && !HttpMethods.IsHead(request.Method) &&
+        !HttpMethods.IsOptions(request.Method))
+    {
+        var origin = request.Headers.Origin;
+        if (request.Headers["X-CSRF"] != "1" ||
+            (origin.Count > 0 && origin != $"https://{request.Host}" &&
+             !trustedOrigins.Contains(origin.ToString(), StringComparer.OrdinalIgnoreCase)))
+        {
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return;
+        }
+    }
+    await next();
+});
 
 app.MapControllers();
 

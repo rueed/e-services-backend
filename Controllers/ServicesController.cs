@@ -27,18 +27,20 @@ public class ServicesController : ControllerBase
         if (!int.TryParse(User.FindFirst("userId")?.Value, out var userId))
             return Unauthorized();
 
-        var employeeCode = await _db.Users.Where(user => user.Id == userId && user.IsActive)
+        var employeeCode = await _db.Users.Where(user => user.Id == userId && user.IsActive && !user.IsDeleted)
             .Select(user => user.EmployeeCode).SingleOrDefaultAsync(cancellationToken);
         if (employeeCode == null)
             return Unauthorized();
 
         var services = await _db.ConfiguredServices
             .Where(service => service.IsEnabled && service.Name != "Performance" && service.Name != "Timesheet" &&
-                _db.ServicesPermissions.Any(permission => permission.EmployeeCode == employeeCode &&
-                    permission.IsAllowed &&
-                    EF.Functions.Collate(permission.Service, "Latin1_General_100_CI_AS") == service.Name))
+                (!service.Restricted || _db.ServicesPermissions.Any(permission => permission.EmployeeCode == employeeCode &&
+                    permission.IsAllowed && EF.Functions.Collate(permission.Service, "Latin1_General_100_CI_AS") == service.Name)))
             .OrderBy(service => service.Name)
-            .Select(service => new { service.Name, status = "Configured" })
+            .Select(service => new { serviceId = service.Name, service.Name, service.DisplayName, service.Restricted,
+                isSelected = _db.ServicesPermissions.Any(permission => permission.EmployeeCode == employeeCode &&
+                    permission.IsAllowed && EF.Functions.Collate(permission.Service, "Latin1_General_100_CI_AS") == service.Name),
+                hasAccess = true, status = "Configured" })
             .ToListAsync(cancellationToken);
 
         return Ok(new { services });
@@ -54,7 +56,7 @@ public class ServicesController : ControllerBase
 
         var user = await _db.Users.FindAsync(userId);
 
-        if (user == null || !user.IsActive)
+        if (user == null || !user.IsActive || user.IsDeleted)
             return Unauthorized();
 
         bool isManager = await _db.Users.AnyAsync(u =>
@@ -70,9 +72,13 @@ public class ServicesController : ControllerBase
         {
             if (!enabled.Contains(name, StringComparer.OrdinalIgnoreCase)) continue;
 
-            bool canSubmit = await _roles.CanSubmitAsync(user.EmployeeCode, name, HttpContext.RequestAborted);
-            if (canSubmit || isManager)
-                services.Add(new { name, canSubmit, canApprove = isManager });
+            bool isSelected = await _roles.IsSelectedAsync(user.EmployeeCode, name, HttpContext.RequestAborted);
+            bool canAccess = await _roles.CanAccessServiceAsync(user.EmployeeCode, name, HttpContext.RequestAborted);
+            if (canAccess)
+                services.Add(await _db.ConfiguredServices.Where(s => s.Name == name)
+                    .Select(s => (object)new { serviceId = name, name, displayName = s.DisplayName, restricted = s.Restricted,
+                        isSelected, hasAccess = canAccess, canSubmit = canAccess, canApprove = isManager })
+                    .SingleAsync(HttpContext.RequestAborted));
         }
 
         return Ok(services);

@@ -15,10 +15,12 @@ public class DepartmentsController : ControllerBase
 {
     private const int MaxNameLength = 100;
     private const string NameCollation = "Latin1_General_100_CI_AS";
+    private readonly AuditLogService _audit;
     private readonly AppDbContext _db;
 
-    public DepartmentsController(AppDbContext db)
+    public DepartmentsController(AppDbContext db, AuditLogService audit)
     {
+        _audit = audit;
         _db = db;
     }
 
@@ -42,12 +44,15 @@ public class DepartmentsController : ControllerBase
 
         await using var transaction = await _db.Database.BeginTransactionAsync();
         await LockDepartmentNamesAsync();
+        await _audit.IdentifyAsync(User, HttpContext.RequestAborted);
         if (await _db.Departments.AnyAsync(d => EF.Functions.Collate(d.Name, NameCollation) == name))
             return BadRequest("Department already exists");
 
+        string? previous = null;
         var department = new Department { Name = name };
         _db.Departments.Add(department);
         await _db.SaveChangesAsync();
+        await _audit.DepartmentAsync(department.Id, previous, HttpContext.RequestAborted);
         await transaction.CommitAsync();
 
         return CreatedAtAction(
@@ -63,6 +68,7 @@ public class DepartmentsController : ControllerBase
     {
         await using var transaction = await _db.Database.BeginTransactionAsync();
         await LockDepartmentNamesAsync();
+        await _audit.IdentifyAsync(User, HttpContext.RequestAborted);
         var department = await _db.Departments.FindAsync(id);
 
         if (department == null)
@@ -78,9 +84,11 @@ public class DepartmentsController : ControllerBase
             return BadRequest("Department already exists");
         }
 
+        var previous = department.Name;
         department.Name = name;
 
         await _db.SaveChangesAsync();
+        await _audit.DepartmentAsync(department.Id, previous, HttpContext.RequestAborted);
         await transaction.CommitAsync();
 
         return Ok(department);

@@ -1,8 +1,8 @@
 @baseUrl = https://localhost:7027
-@adminToken = eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJQZXJmb3JtYW5jZUFwaUNsaWVudCIsImlzcyI6IlBlcmZvcm1hbmNlQXBpIiwiZXhwIjoxNzk1Mzg3Mzk4LCJ1c2VySWQiOiIxIiwicm9sZSI6IkFkbWluIiwiZGVwYXJ0bWVudElkIjoiMiIsImlhdCI6MTc5NTM1ODU5OCwibmJmIjoxNzk1MzU4NTk4fQ._Hu5IuJnotxPW4dpHZc-Zer7d4iHjfw8VOMZKtT_KoE
-@employeeToken = eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJQZXJmb3JtYW5jZUFwaUNsaWVudCIsImlzcyI6IlBlcmZvcm1hbmNlQXBpIiwiZXhwIjoxNzk1Mzg3NTM5LCJ1c2VySWQiOiIxMDE4Iiwicm9sZSI6IkVtcGxveWVlIiwiZGVwYXJ0bWVudElkIjoiMSIsImlhdCI6MTc5NTM1ODczOSwibmJmIjoxNzk1MzU4NzM5fQ.dVVnprdrY5_MkrErkqYwwf1mx6jjdgJ-vVUsjfpHXPo
+# Enable the HTTP client cookie jar. Sign in with the appropriate account before each group.
 ### Login
 POST {{baseUrl}}/api/auth/login
+X-CSRF: 1
 Content-Type: application/json
 
 {
@@ -12,11 +12,10 @@ Content-Type: application/json
 
 ### Get all users
 GET {{baseUrl}}/api/users
-Authorization: Bearer {{adminToken}}
 
 ### Create employee
 POST {{baseUrl}}/api/users
-Authorization: Bearer {{adminToken}}
+X-CSRF: 1
 Content-Type: application/json
 
 {
@@ -31,6 +30,7 @@ Content-Type: application/json
 }
 ###
 POST {{baseUrl}}/api/auth/login
+X-CSRF: 1
 Content-Type: application/json
 
 {
@@ -42,7 +42,7 @@ Content-Type: application/json
 ###
 
 POST {{baseUrl}}/api/users
-Authorization: Bearer {{employeeToken}}
+X-CSRF: 1
 Content-Type: application/json
 
 {
@@ -60,14 +60,13 @@ Content-Type: application/json
 
   ### Get Employee Service Permissions
 GET {{baseUrl}}/api/admin/service-permissions/EMP15
-Authorization: Bearer {{adminToken}}
 
 
 
 
   ### Update Employee Service Permission
 PUT {{baseUrl}}/api/admin/service-permissions/EMP15
-Authorization: Bearer {{adminToken}}
+X-CSRF: 1
 Content-Type: application/json
 
 {
@@ -79,12 +78,10 @@ Content-Type: application/json
 
   ### Get Employee Service Permissions
 GET {{baseUrl}}/api/admin/service-permissions/EMP15
-Authorization: Bearer {{adminToken}}
 
 
   ### Get My Services
 GET {{baseUrl}}/api/services
-Authorization: Bearer {{employeeToken}}
 
 
 ### Check Current Employee

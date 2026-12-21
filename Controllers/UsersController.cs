@@ -14,13 +14,16 @@ namespace PerformanceApi.Controllers;
 [Authorize]
 public class UsersController : ControllerBase
 {
+    private readonly AuditLogService _audit;
     private readonly AppDbContext _db;
+    private int? _createdId;
     private (int Id, string Reason)? _revocation;
     private readonly ActivityLogService _activity;
     private readonly AccountRoles _roles;
 
-    public UsersController(AppDbContext db, AccountRoles roles, ActivityLogService activity)
+    public UsersController(AppDbContext db, AccountRoles roles, ActivityLogService activity, AuditLogService audit)
     {
+        _audit = audit;
         _db = db;
         _roles = roles;
         _activity = activity;
@@ -203,6 +206,7 @@ public class UsersController : ControllerBase
 
         await _db.SaveChangesAsync(cancellationToken);
 
+        _createdId = user.Id;
         return CreatedAtAction(
             nameof(GetById),
             new { id = user.Id },
@@ -213,7 +217,7 @@ public class UsersController : ControllerBase
     [HttpPut("{id:int}")]
     [Authorize(Roles = AccountRoles.Admin)]
     public Task<IActionResult> Update(int id, UpdateUserDto dto, CancellationToken cancellationToken) =>
-        MutateAccountAsync(() => UpdateAsync(id, dto, cancellationToken), cancellationToken);
+        MutateAccountAsync(() => UpdateAsync(id, dto, cancellationToken), cancellationToken, id, true);
 
     private async Task<IActionResult> UpdateAsync(int id, UpdateUserDto dto, CancellationToken cancellationToken)
     {
@@ -331,7 +335,7 @@ public class UsersController : ControllerBase
             await _db.SaveChangesAsync(cancellationToken);
             await RevokeSessionsAsync(id, isActive ? "Account activated" : "Account deactivated", cancellationToken);
             return NoContent();
-        }, cancellationToken);
+        }, cancellationToken, id);
 
     [HttpDelete("{id:int}")]
     [Authorize(Roles = AccountRoles.Admin)]
@@ -354,7 +358,7 @@ public class UsersController : ControllerBase
             await _db.SaveChangesAsync(cancellationToken);
             await RevokeSessionsAsync(id, "Soft deletion", cancellationToken);
             return NoContent();
-        }, cancellationToken);
+        }, cancellationToken, id);
 
     [HttpPut("{id:int}/role", Name = "Assign Role")]
     [Authorize(Roles = AccountRoles.Admin)]
@@ -383,7 +387,7 @@ public class UsersController : ControllerBase
             }
 
             return NoContent();
-        }, cancellationToken);
+        }, cancellationToken, id);
 
     private async Task<bool> SetAdminAssignmentAsync(
         User user, bool assign, CancellationToken cancellationToken)
@@ -434,7 +438,7 @@ public class UsersController : ControllerBase
     }
 
     private async Task<IActionResult> MutateAccountAsync(
-        Func<Task<IActionResult>> mutation, CancellationToken cancellationToken)
+        Func<Task<IActionResult>> mutation, CancellationToken cancellationToken, int? id = null, bool reports = false)
     {
         await using var transaction = await _db.Database.BeginTransactionAsync(cancellationToken);
         try
@@ -458,7 +462,17 @@ public class UsersController : ControllerBase
                 link.User.IsActive && !link.User.IsDeleted && link.User.TokenVersion == tokenVersion, cancellationToken))
             return Forbid();
 
+        await _audit.IdentifyAsync(User, cancellationToken);
+        var before = id.HasValue ? await _audit.EmployeesAsync(id.Value, reports, cancellationToken) : [];
         var result = await mutation();
+        if (result is not (OkObjectResult or NoContentResult or CreatedAtActionResult))
+            return result;
+
+        var target = id ?? _createdId ?? throw new InvalidOperationException("Missing employee ID.");
+        var after = await _audit.EmployeesAsync(target, reports, cancellationToken);
+        foreach (var employee in after.Values)
+            _audit.EmployeeChanges(before.GetValueOrDefault(employee.Id), employee);
+        await _db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         if (_revocation is { } change)
             await _activity.RevokeAsync(change.Id, change.Reason);
