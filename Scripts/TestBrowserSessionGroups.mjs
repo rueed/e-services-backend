@@ -1,3 +1,5 @@
+import { createTab } from './ResponseEncryption.mjs';
+const transport = await createTab();
 import assert from 'node:assert/strict';
 import { createHmac, pbkdf2Sync, randomBytes } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
@@ -68,7 +70,7 @@ class CookieJar {
 }
 
 async function request(method, path, jar, { sessionId, data, csrf = true, authorization, cookieJar = jar } = {}) {
-  const headers = { Origin: origin };
+  const headers = { Origin: origin, 'X-Response-Key': transport.header };
   const cookie = cookieJar?.header();
   if (cookie) headers.Cookie = cookie;
   if (csrf) headers['X-CSRF'] = '1';
@@ -88,7 +90,7 @@ async function request(method, path, jar, { sessionId, data, csrf = true, author
   const cookies = response.cookies;
   if (jar) jar.apply(response);
   const body = response.headers['content-type']?.includes('json')
-    ? JSON.parse(response.text) : response.text;
+    ? await transport.open(JSON.parse(response.text)) : response.text;
   return { status: response.status, body, cookies };
 }
 

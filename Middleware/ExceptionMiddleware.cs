@@ -32,20 +32,23 @@ public class ExceptionMiddleware
         catch (SqlException ex) when (ex.Number == 51003 && !context.Response.HasStarted)
         {
             _logger.LogWarning("Browser group lock unavailable on {Path}", context.Request.Path);
+            context.Response.Clear();
             context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
             await context.Response.WriteAsJsonAsync(new { message = "Browser session busy. Please retry." });
         }
         catch (BusinessException ex)
         {
-            _logger.LogWarning(ex, "Business rule failed on {Path}", context.Request.Path);
+            _logger.LogWarning("Business rule failed.");
 
+            context.Response.Clear();
             context.Response.StatusCode = StatusCodes.Status400BadRequest;
             await context.Response.WriteAsJsonAsync(new { message = ex.Message });
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            _logger.LogError(ex, "Unexpected error on {Path}", context.Request.Path);
+            _logger.LogError("Unexpected request error.");
 
+            context.Response.Clear();
             context.Response.StatusCode = StatusCodes.Status500InternalServerError;
 
             await context.Response.WriteAsJsonAsync(new { message = "Something went wrong." });

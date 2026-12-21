@@ -1,3 +1,5 @@
+import { createTab } from './ResponseEncryption.mjs';
+const transport = await createTab();
 import { setDefaultCACertificates, getCACertificates } from 'node:tls';
 import assert from 'node:assert/strict';
 import { createHmac, pbkdf2Sync, randomBytes } from 'node:crypto';
@@ -48,6 +50,7 @@ async function request(method, path, token, data, extra = {}) {
     method,
     headers: {
       Origin: origin,
+      'X-Response-Key': transport.header,
       'X-CSRF': '1',
       ...(token ? { Cookie: '__Host-EServices=' + token } : {}),
       ...extra,
@@ -56,7 +59,7 @@ async function request(method, path, token, data, extra = {}) {
     body: data ? JSON.stringify(data) : undefined,
   });
   const body = response.headers.get('content-type')?.includes('json')
-    ? await response.json() : await response.text();
+    ? await transport.open(await response.json()) : await response.text();
   const cookie = response.headers.getSetCookie().find(value => value.startsWith('__Host-EServices='));
   if (path === 'auth/login' && !response.ok) assert.equal(cookie, undefined);
   if (path === 'auth/login' && response.ok) {

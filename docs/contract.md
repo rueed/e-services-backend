@@ -1,4 +1,4 @@
-﻿# Project Contract: performance-hub
+# Project Contract: performance-hub
 
 This file is the single source of truth between the developers and between the backend and the frontend. If something here changes, change this file in the same Pull Request as the code and tell the others before merging.
 
@@ -84,6 +84,39 @@ Backend settings go in `appsettings.Development.json` (git-ignored):
 | `tokenVersion` | must match `User.TokenVersion` |
 | `jti` | session Id (a non-empty GUID), used for logout and the activity log |
 | `role` | `Admin`, or absent |
+
+### Encrypted response transport (required)
+
+Every response example below describes the **decrypted** value. Deploy the client and server together. All HTTPS /api requests except OPTIONS require X-Response-Key, including public endpoints, login, browser-group bootstrap, reload, session refresh, logout, HEAD and downloads. Use fetch for downloads so the header can be attached. Swagger clients must supply it too.
+
+1. Before any API call, generate one key pair in tab memory using Web Crypto. Share the initialization promise within that document. No separate server bootstrap endpoint, shared secret or key cookie is needed.
+
+~~~js
+const pair = await crypto.subtle.generateKey({
+  name: "RSA-OAEP", modulusLength: 2048,
+  publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256"
+}, false, ["encrypt", "decrypt"]);
+const spki = new Uint8Array(await crypto.subtle.exportKey("spki", pair.publicKey));
+const responseKey = btoa(String.fromCharCode(...spki))
+  .replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+~~~
+
+2. Send the single header X-Response-Key with responseKey (392 characters, unpadded base64url of canonical DER SubjectPublicKeyInfo). Keep credentials, X-CSRF, X-Session-Id and request bodies as documented below. Only the public key travels. Missing or invalid keys return an empty 400 before controller execution. OPTIONS preflight needs no key. Generate a fresh pair after reload before calling /api/auth/me. Keep the matching private key for in-flight calls, discard it on logout and regenerate before the next login. Never persist or broadcast private keys.
+3. Check HTTP status and headers independently. Empty bodies (including 204, HEAD, authorization failures and transport errors) have no envelope. Handle file downloads as bytes. For every nonempty JSON response, including errors, read application/json shaped exactly as {"data":"<compact JWE>"}. With the browser jose library use the following before DTO parsing or error handling.
+
+~~~js
+import { compactDecrypt } from "jose";
+const { plaintext, protectedHeader } = await compactDecrypt(envelope.data, pair.privateKey, {
+  keyManagementAlgorithms: ["RSA-OAEP-256"],
+  contentEncryptionAlgorithms: ["A256GCM"]
+});
+if (protectedHeader.cty !== "application/json") throw new Error("Unexpected content type");
+const value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(plaintext));
+~~~
+
+The five unpadded base64url segments are protected header, wrapped fresh 256-bit content key, 96-bit IV, ciphertext and 128-bit authentication tag. The encoded protected header is the authenticated additional data. String results decrypt to JSON strings. Reject malformed envelopes or failed authentication without plaintext fallback. Do not automatically replay writes. Do not log bodies, keys, cookies or tokens in clients, servers or proxies.
+
+HTTPS authenticates the server and protects key delivery, requests, headers and cookies. Anyone can supply a public key. Encryption grants no permissions and provides no independent server identity or replay protection. Keep authorization, CSRF, rate limits and HTTPS. Browser users, extensions, XSS and debugging tools can inspect decrypted data or invoke decryption. Status, length and timing remain visible.
 
 ### Browser integration
 
