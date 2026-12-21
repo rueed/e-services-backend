@@ -36,6 +36,8 @@ builder.Services.AddScoped<TokenService>();
 // Timesheet services- OVertime services
 builder.Services.AddScoped<TimeSheetService>();
 builder.Services.AddScoped<OvertimeService>();
+builder.Services.AddScoped<ManagerOvertimeService>();
+builder.Services.AddScoped<ProjectManagerOvertimeService>();
 //--------------------------------------------------
 builder.Services.AddScoped<IEmployeeDirectory, EmployeeDirectory>();
 

@@ -22,20 +22,21 @@ public class AppDbContext : DbContext
     public DbSet<RoleEntity> Roles => Set<RoleEntity>();
     public DbSet<UsersRole> UsersRoles => Set<UsersRole>();
     public DbSet<ServicesPermission> ServicesPermissions => Set<ServicesPermission>();
-    // Sereen: Timesheet-overtime and Project Management
+    // Timesheet-overtime and Project Management
 public DbSet<TimeSheet> Timesheets { get; set; }
 public DbSet<TimeSheetEntry> TimesheetEntry { get; set; }
 public DbSet<AvailableTask> AvailableTasks { get; set; }
 public DbSet<TaskAssignment> TaskAssignments { get; set; }
 public DbSet<Project> Projects { get; set; }
-public DbSet<ProjectManagerAssignment> ProjectManagerAssignments { get; set; }
 public DbSet<OvertimeRequest> OvertimeRequests { get; set; }
+public DbSet<ProjectManagerAssignment> ProjectManagerAssignments { get; set; }
+public DbSet<OvertimeHistoryEvent> OvertimeHistoryEvents => Set<OvertimeHistoryEvent>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
 
-        // Sereen: Timesheet relationships
+        // Timesheet relationships
 
         modelBuilder.Entity<TimeSheet>()
             .HasOne<User>()
@@ -94,6 +95,29 @@ public DbSet<OvertimeRequest> OvertimeRequests { get; set; }
             .OnDelete(DeleteBehavior.Restrict);
 
 // Overtime relationships ==========
+
+modelBuilder.Entity<OvertimeHistoryEvent>(entity =>
+{
+    entity.Property(entry => entry.Action).HasConversion<string>().HasMaxLength(20);
+    entity.HasIndex(entry => new { entry.OvertimeRequestId, entry.ActionAtUtc, entry.Id });
+    entity.HasOne(entry => entry.OvertimeRequest)
+        .WithMany()
+        .HasForeignKey(entry => entry.OvertimeRequestId)
+        .OnDelete(DeleteBehavior.Restrict);
+    entity.HasOne<User>()
+        .WithMany()
+        .HasForeignKey(entry => entry.ActorId)
+        .OnDelete(DeleteBehavior.Restrict);
+});
+
+// Keep Rejected valid for historical rows and the existing review API.
+// 4 status are allowed regardless of the overtime type 
+modelBuilder.Entity<OvertimeRequest>()
+    .ToTable(table => table.HasCheckConstraint("CK_OvertimeRequests_Status", """
+        [Status] IN ('Submitted', 'ReturnedByManager', 'Approved', 'Rejected')
+        OR ([OvertimeType] = 'Project' AND [Status] IN ('ApprovedByManager', 'ReturnedByProjectManager'))
+        """));
+
 
 modelBuilder.Entity<OvertimeRequest>()
     .HasOne<User>()

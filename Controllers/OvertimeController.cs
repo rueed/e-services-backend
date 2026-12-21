@@ -9,7 +9,7 @@ using PerformanceApi.Services;
 namespace PerformanceApi.Controllers;
 
 [ApiController]
-[Authorize]
+[Authorize] // the user logged in (bearer token valid? means Only authenticated users can access these  endpoints )
 [Route("api/overtime")]
 public class OvertimeController : ControllerBase
 {
@@ -53,7 +53,24 @@ public class OvertimeController : ControllerBase
                 permission.Service == "Overtime" && !permission.IsAllowed));
     }
 
-    // Retrieve employee name and department.
+    [HttpGet("notification-counts")]
+    [HttpPost("notification-counts")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> GetNotificationCounts(
+        [FromServices] IAuthorizationService authorization,
+        [FromQuery] DateTime? submissionsSeen = null,
+        [FromQuery] DateTime? followUpSeen = null,
+        [FromBody(EmptyBodyBehavior = Microsoft.AspNetCore.Mvc.ModelBinding.EmptyBodyBehavior.Allow)] SeenApprovals? seen = null)
+    {
+        if (CurrentUserId is not int userId) return Unauthorized();
+        if (!await CanUseOvertimeAsync(userId)) return Forbid();
+
+        var manager = await authorization.AuthorizeAsync(User, "Manager");
+        var projectManager = await authorization.AuthorizeAsync(User, "ProjectManager");
+        return Ok(await _service.GetNotificationCountsAsync(
+            userId, manager.Succeeded, projectManager.Succeeded, submissionsSeen, followUpSeen, seen));
+    }
+
     [HttpGet("employee")]
     public async Task<IActionResult> GetEmployeeInformation()
     {
@@ -66,7 +83,6 @@ public class OvertimeController : ControllerBase
         return Ok(employee);
     }
 
-    // Retrieve the projects assigned to the employee.
     [HttpGet("projects")]
     public async Task<IActionResult> GetAssignedProjects()
     {
@@ -77,6 +93,28 @@ public class OvertimeController : ControllerBase
             .GetAssignedProjectsAsync(employeeId);
 
         return Ok(projects);
+    }
+
+    [HttpGet("requests/returned")]
+    public async Task<IActionResult> GetReturnedRequests([FromQuery] OvertimeFilters filters)
+    {
+        if (CurrentUserId is not int employeeId) return Unauthorized();
+        if (!await CanUseOvertimeAsync(employeeId)) return Forbid();
+
+        return Ok(await _service.GetReturnedRequestsAsync(employeeId, filters));
+    }
+
+    [HttpPost("requests/{requestId:int}/resubmit")]
+    public async Task<IActionResult> ResubmitOvertimeRequest(
+        int requestId, [FromBody] ResubmitOvertimeRequestDto changes)
+    {
+        if (CurrentUserId is not int employeeId) return Unauthorized();
+        if (!await CanUseOvertimeAsync(employeeId)) return Forbid();
+
+        bool updated = await _service.ResubmitOvertimeRequestAsync(employeeId, requestId, changes);
+        if (!updated) return NotFound(new { message = "This request is no longer available for editing." });
+
+        return Ok(new { id = requestId, message = "Overtime request resubmitted successfully." });
     }
 
     // Validate and submit a new overtime request.
@@ -98,25 +136,114 @@ public class OvertimeController : ControllerBase
             message = "Overtime request submitted successfully."
         });
     }
-    [HttpGet("manager/requests")]
-    [Authorize(Policy = "Manager")]
-    public async Task<IActionResult> GetManagerRequests()
+    [HttpGet("requests/{requestId:int}/history")]
+    public async Task<IActionResult> GetEmployeeRequestHistory(int requestId)
+    {
+        if (CurrentUserId is not int employeeId) return Unauthorized();
+        if (!await CanUseOvertimeAsync(employeeId)) return Forbid();
+
+        var history = await _service.GetEmployeeRequestHistoryAsync(employeeId, requestId);
+        return history == null ? NotFound() : Ok(history);
+    }
+    //======================================= for project manager 
+    [HttpGet("project-manager/requests")]
+    [Authorize(Policy = "ProjectManager")]
+    public async Task<IActionResult> GetProjectManagerRequests([FromQuery] OvertimeFilters filters)
     {
         if (CurrentUserId is not int managerId) return Unauthorized();
-
-        return Ok(await _service.GetManagerRequestsAsync(managerId));
+        return Ok(await _service.GetProjectManagerRequestsAsync(managerId, approved: false, filters));
     }
 
-    [HttpPost("manager/review")]
-    [Authorize(Policy = "Manager")]
-    public async Task<IActionResult> ReviewOvertimeRequests(
-        [FromBody] ReviewOvertimeRequestsDto request)
+    [HttpGet("project-manager/project-totals")]
+    [Authorize(Policy = "ProjectManager")]
+    public async Task<IActionResult> GetProjectOvertimeTotals([FromQuery] OvertimeFilters filters)
+    {
+        if (CurrentUserId is not int managerId) return Unauthorized();
+        return Ok(await _service.GetProjectOvertimeTotalsAsync(managerId, filters));
+    }
+
+    [HttpGet("project-manager/history")]
+    [Authorize(Policy = "ProjectManager")]
+    public async Task<IActionResult> GetApprovedProjectRequests([FromQuery] OvertimeFilters filters)
+    {
+        if (CurrentUserId is not int managerId) return Unauthorized();
+        return Ok(await _service.GetProjectManagerRequestsAsync(managerId, approved: true, filters));
+    }
+
+    [HttpGet("project-manager/requests/{requestId:int}")]
+    [Authorize(Policy = "ProjectManager")]
+    public async Task<IActionResult> GetProjectRequest(int requestId)
+    {
+        if (CurrentUserId is not int managerId) return Unauthorized();
+        var request = await _service.GetProjectRequestAsync(managerId, requestId);
+        return request == null ? NotFound() : Ok(request);
+    }
+
+
+    [HttpGet("project-manager/requests/{requestId:int}/history")]
+    [Authorize(Policy = "ProjectManager")]
+    public async Task<IActionResult> GetProjectRequestHistory(int requestId)
+    {
+        if (CurrentUserId is not int managerId) return Unauthorized();
+        var history = await _service.GetProjectRequestHistoryAsync(managerId, requestId);
+        return history == null ? NotFound() : Ok(history);
+    }
+
+    [HttpPost("project-manager/review")]
+    [Authorize(Policy = "ProjectManager")]
+    public async Task<IActionResult> ReviewProjectRequests([FromBody] ProjectOvertimeReviewDto request)
     {
         if (CurrentUserId is not int managerId) return Unauthorized();
 
         try
         {
-            var updatedCount = await _service.ReviewOvertimeRequestsAsync(managerId, request.Decisions);
+            var updatedCount = await _service.ReviewProjectRequestsAsync(managerId, request.Decisions);
+            return Ok(new { updatedCount, message = "Project overtime decisions submitted successfully." });
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+    //======================================= for manager 
+    [HttpGet("manager/requests/{requestId:int}/history")]
+    [Authorize(Policy = "Manager")]
+    public async Task<IActionResult> GetManagerRequestHistory(int requestId)
+    {
+        if (CurrentUserId is not int managerId) return Unauthorized();
+        var history = await _service.GetManagerRequestHistoryAsync(managerId, requestId);
+        return history == null ? NotFound() : Ok(history);
+    }
+
+    [HttpGet("manager/requests")]
+    [Authorize(Policy = "Manager")]
+    public async Task<IActionResult> GetManagerRequests([FromQuery] OvertimeFilters filters)
+    {
+        if (CurrentUserId is not int managerId) return Unauthorized();
+
+        return Ok(await _service.GetManagerRequestsAsync(managerId, filters));
+    }
+
+    [HttpGet("manager/follow-up")]
+    [Authorize(Policy = "Manager")]
+    public async Task<IActionResult> GetManagerFollowUp([FromQuery] OvertimeFilters filters)
+    {
+        if (CurrentUserId is not int managerId) return Unauthorized();
+        return Ok(await _service.GetManagerFollowUpAsync(managerId, filters));
+    }
+
+    [HttpPost("manager/review")]
+    [Authorize(Policy = "Manager")]
+    public async Task<IActionResult> ReviewOvertimeRequests(
+        [FromBody] ReviewOvertimeRequestsDto request, [FromQuery] bool followUp = false)
+    {
+        if (CurrentUserId is not int managerId) return Unauthorized();
+
+        try
+        {
+            var requiredStatus = followUp ? "ReturnedByProjectManager" : "Submitted";
+            var updatedCount = await _service.ReviewOvertimeRequestsAsync(
+                managerId, request.Decisions, requiredStatus);
             return Ok(new { updatedCount, message = "Overtime decisions submitted successfully." });
         }
         catch (UnauthorizedAccessException)
@@ -164,7 +291,7 @@ public class OvertimeController : ControllerBase
             return Ok(new
             {
                 updatedCount,
-                message = "Overtime requests rejected successfully."
+                message = "Overtime requests returned to employees."
             });
         }
         catch (UnauthorizedAccessException)

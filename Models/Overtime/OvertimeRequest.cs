@@ -14,15 +14,9 @@ public class OvertimeRequest
     [MaxLength(20)]
     public string OvertimeType { get; set; } = string.Empty;
 
-    public DateOnly StartDate { get; set; }
+    public DateTime StartDateTime { get; set; }
+    public DateTime EndDateTime { get; set; }
 
-    public DateOnly EndDate { get; set; }
-
-    public TimeOnly StartTime { get; set; }
-
-    public TimeOnly EndTime { get; set; }
-
-    // Total calculated overtime across all selected days.
     public int TotalMinutes { get; set; }
 
     [Required]
@@ -30,7 +24,7 @@ public class OvertimeRequest
     public string Reason { get; set; } = string.Empty;
 
     [Required]
-    [MaxLength(20)]
+    [MaxLength(32)]
     public string Status { get; set; } = "Submitted";
 
     public DateTime SubmittedAt { get; set; } = DateTime.UtcNow;
