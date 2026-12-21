@@ -173,10 +173,16 @@ public static class DbSeeder
             new UsersRole { EmployeeCode = admin.EmployeeCode, RoleId = 1 },
             new UsersRole { EmployeeCode = itAdmin.EmployeeCode, RoleId = 1 });
 
-        // no row = allowed, so only the blocked services need one
-        db.ServicesPermissions.AddRange(
-            new ServicesPermission { EmployeeCode = laith.EmployeeCode, Service = "Performance", IsAllowed = false },
-            new ServicesPermission { EmployeeCode = mona.EmployeeCode, Service = "Timesheet", IsAllowed = false });
+        // Missing and false rows are unselected. Only restricted services require a selection.
+        // Performance and Timesheet are restricted (AddServiceRestrictions), and that migration selects them
+        // for the users that already exist. Do the same here, except for the two blocked demo cases.
+        var blocked = new[] { (laith, "Performance"), (mona, "Timesheet") };
+        foreach (var u in db.Users.Local.Where(u => u != deleted))
+            foreach (var service in new[] { "Performance", "Timesheet" })
+                db.ServicesPermissions.Add(new ServicesPermission
+                {
+                    EmployeeCode = u.EmployeeCode, Service = service, IsAllowed = !blocked.Contains((u, service))
+                });
         db.SaveChanges();
 
         // ---------------------------------------------------------------- objectives

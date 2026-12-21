@@ -22,17 +22,8 @@ public sealed class ActivityController(AppDbContext db, AccountRoles roles, Acti
         var requested = request.ServiceName.Trim();
         var service = await db.ConfiguredServices.AsNoTracking().SingleOrDefaultAsync(s => s.Name == requested, ct);
         var name = service?.Name;
-        bool allowed = false;
-        if (service?.IsEnabled == true)
-        {
-            var builtIn = new[] { "Performance", "Timesheet" }
-                .FirstOrDefault(n => n.Equals(name, StringComparison.OrdinalIgnoreCase));
-            allowed = builtIn != null
-                ? await roles.CanSubmitAsync(user.EmployeeCode, builtIn, ct) ||
-                    await db.Users.AnyAsync(u => u.ManagerCode == user.EmployeeCode && u.IsActive, ct)
-                : await db.ServicesPermissions.AnyAsync(p => p.EmployeeCode == user.EmployeeCode &&
-                    p.IsAllowed && EF.Functions.Collate(p.Service, AccountRoles.RoleNameCollation) == name, ct);
-        }
+        var allowed = service?.IsEnabled == true &&
+            await roles.CanAccessServiceAsync(user.EmployeeCode, service.Name, ct);
 
         // Never persist arbitrary text for an unknown service.
         await activity.ServiceAsync(user, ActivityLogService.SessionId(User), name, allowed);

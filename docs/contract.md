@@ -1,4 +1,4 @@
-# Project Contract: performance-hub
+﻿# Project Contract: performance-hub
 
 This file is the single source of truth between the developers and between the backend and the frontend. If something here changes, change this file in the same Pull Request as the code and tell the others before merging.
 
@@ -24,8 +24,8 @@ Admins manage employees, departments, administrators and services, see everyone'
 - Backend: .NET 10 Web API (Controllers), EF Core 10, SQL Server LocalDB. Repo: `performance-hub-backend`
 - Frontend: React (Vite). Repo: `performance-hub-frontend`
 - Auth: JWT Bearer
-- Frontend dev URLs allowed by CORS: `http://localhost:5173`, `http://localhost:5174`
-- Backend URLs: `https://localhost:7027` and `http://localhost:5126` (`Properties/launchSettings.json`)
+- Frontend dev URLs allowed by CORS: `https://localhost:5173`, `https://localhost:5174`
+- Backend URLs: `https://localhost:7027` (`Properties/launchSettings.json`)
 - Frontend `.env` (never committed): `VITE_API_URL`, `VITE_RECAPTCHA_SITE_KEY`
 - Swagger UI is available in Development at `/swagger`
 
@@ -85,14 +85,29 @@ Backend settings go in `appsettings.Development.json` (git-ignored):
 | `jti` | session Id (a non-empty GUID), used for logout and the activity log |
 | `role` | `Admin`, or absent |
 
-- Header: `Authorization: Bearer <token>`. Lifetime: exactly 8 hours, with no grace period.
-- Every request checks the token against the database. It is rejected (401) if the user is inactive or deleted, if the token version or role has changed, or if the session was logged out.
-- Logout ends only the **current** session by adding its `jti` to `RevokedSessions`. Other devices stay logged in.
-- Status changes, role changes and deletion increase `TokenVersion`, which ends **all** of that user's sessions.
+### Browser integration
+
+Use HTTPS on both sides and the same site (for example, two localhost ports or sibling subdomains under the same registrable domain). Use the trusted localhost certificate with the https launch profile. For deployment configure Kestrel HTTPS or terminate TLS at a trusted proxy and forward over HTTPS, preserving the public Host. HTTP API calls are rejected. Production defaults to same-origin access. For a separate frontend set one exact HTTPS origin per configuration entry, e.g. `Cors__TrustedOrigins__0=https://app.example.com`, without paths, wildcards or trailing slashes. A configured list replaces development defaults.
+
+- Set fetch `credentials: "include"` or Axios `withCredentials: true` on every API call, including browser-group bootstrap, login and public password setup. Remove bearer headers and stored JWTs. Use JSON with `Content-Type: application/json` for JSON bodies.
+- Send `X-CSRF: 1` on every POST, PUT, PATCH and DELETE, including browser-group bootstrap, login, logout, OTP and bodyless requests. This marker forces browser CORS preflight. The API checks the header and supplied Origin. Let the browser supply Origin and handle OPTIONS.
+- Before first login in a browser, POST `/api/auth/browser-session-group`. It returns 204 and sets an opaque, server-generated `__Host-EServices-Group` cookie (Secure, HttpOnly, SameSite=Strict, Path=/). The group cookie is shared by tabs and is never readable by JavaScript. Serialize first-time bootstrap across tabs with Web Locks or a BroadcastChannel single-flight; simultaneous first requests without a group cookie cannot know they belong to the same browser group. Bootstrap again after browser-wide logout.
+- POST `/api/auth/login` with email and password. Save only the returned user and `sessionId`; never read, copy, log or persist a JWT. The server sets a separate host-only HttpOnly cookie named `__Host-EServices-Session-{sessionId-without-hyphens}` per login, with Secure, SameSite=Strict, Path=/ and expiry exactly eight hours after issuance. Every successful login gets a unique JWT and `jti`; it does not replace or revoke another session. Failed credentials leave existing cookies and sessions intact.
+- Keep the selected `sessionId` in per-tab `sessionStorage` or tab-local memory, never in `localStorage`. Send that tab's `X-Session-Id` header on every protected request. The browser attaches HttpOnly cookies; the server uses the selector only to choose the matching session cookie, then validates its JWT, `jti`, account, group cookie and database association. A missing, malformed, stale or mismatched selector returns 401; the API never falls back to another account's cookie. When a tab logs into another account, replace only that tab's selected ID. Other tabs retain their own IDs.
+- On startup or reload, call GET `/api/auth/me` with the tab's selected `X-Session-Id`. Its body remains the user DTO and it returns the current `X-Session-Id` response header. A 401 clears only that tab's selection; do not retry without a selector or switch to another account.
+- POST `/api/auth/logout` with no body and the initiating tab's `X-Session-Id`. Logout revokes all unexpired sessions in that browser group, across accounts, and clears that group's session cookies and group cookie. Other browser groups/devices are unaffected. On 204, broadcast a browser-wide logout event via BroadcastChannel; receiving tabs clear their selected IDs and do not send duplicate logout requests. Serialize login and logout across tabs with the same Web Lock so cookie set/delete responses cannot race. A login ordered after completed logout must bootstrap a fresh group. Do not increment `TokenVersion` for ordinary logout.
+- The group cookie proves group membership and never selects an account. Each request is authorized as the account in its selected JWT. Do not infer a group from IP addresses or browser fingerprints.
+- Existing single-cookie sessions cannot be assigned safely to a browser group. After deployment, users must bootstrap and sign in again; legacy `__Host-EServices` cookies are ignored, and existing employee/activity rows are not rewritten.
+- Run mutation rehearsal tests only against a disposable database after its approved migration. Never target `PerformanceDb_Jana` with the mutation suite.
+
+### Session validation
+
+- Every protected request requires the tab's `X-Session-Id`, its matching per-session HttpOnly JWT cookie, the browser-group HttpOnly cookie and a live session-to-group database association. The JWT signature, lifetime, `jti`, group claim, account state, token version, role and `RevokedSessions` row are checked. Missing or invalid selection never falls back to another cookie.
+- Browser-wide logout atomically marks the group revoked and adds every active group session's `jti` to `RevokedSessions`. It records `Logout` for the initiating account and `Session Revoked` for other affected sessions. It does not increment `TokenVersion`.
+- `BrowserSessionGroups` stores a server-generated group ID, a SHA-256 hash of the opaque group cookie, expiry and revocation state. `BrowserGroupSessions` maps each JWT `jti` to its account and browser group. Raw JWTs and raw group secrets are never stored in the database.
+- Status changes, role changes and deletion increase `TokenVersion`, which ends all of that user's sessions.
 - Manager status is not in the token. Read `isManager` from `/auth/me` or the login response.
 - Controllers must take the current user from the token, never from a user id sent by the client.
-
-### First-time password setup
 
 Admins create accounts without a password. There is no self-registration and no "forgot password" flow: setup works only while the account has no password.
 
@@ -139,7 +154,7 @@ Seeded in Development when the `Users` table is empty. Password for all: `Demo@1
 `Role` has one row: `1 = Admin`. `UsersRole` links `EmployeeCode` to `RoleId`.
 
 ### ServiceCatalog (class `ConfiguredService`)
-`Name` (PK, string(100), case-insensitive), `IsEnabled` (default true).
+`Name` (PK, string(100), case-insensitive), `IsEnabled` (global operational switch, default true), `Restricted` (whether employee selections control access, default false for new services).
 
 ### ServicesPermission
 `Id`, `EmployeeCode`, `Service`, `IsAllowed`. Unique per (EmployeeCode, Service).
@@ -181,7 +196,9 @@ A manager's overall score for an employee, separate from the per-objective ratin
 ### ActivityLog
 Append-only. `Id`, `UserId`, `EmployeeCode`, `EmployeeName`, `SessionId`, `ActivityType`, `ServiceName`, `OccurredAt`, `Result`, `Details`, `AttemptedIdentifierMasked`.
 
-- `ActivityType`: `Login Attempt`, `Login Success`, `Login Failed`, `Logout`, `Session Expired`, `Session Revoked`, `Service Opened`, `Access Denied`
+- `ActivityType`: `Login Attempt`, `Login Success`, `Login Failed`, `Logout`, `Session Expired`, `Session Revoked`, `Service Opened`, `Access Denied`, `Service Permission Changed`, `Service Management Changed`
+- `Service Permission Changed` records the administrator as the event user and the affected service in `ServiceName`. `Details` records the restriction or selection action and, for employee selection changes, the affected employee code. Repeating an already-saved state does not add a duplicate event.
+- `Service Management Changed` records an administrator rename or soft deletion against the immutable service ID; existing audit rows are never rewritten.
 - `Result`: `Attempt`, `Success`, `Failed`, `Denied`
 
 ### Project, ProjectManagerAssignment
@@ -239,10 +256,10 @@ All routes start with `/api`. "Logged in" means any active user. "Manager" endpo
 
 ### Auth
 | Method | Route | Access | Purpose |
-|---|---|---|---|
-| POST | `/auth/login` | public | `{ email, password }`, returns `{ token, user }` |
-| POST | `/auth/logout` | logged in | ends the current session only; 204, or 401 if it already ended |
-| GET | `/auth/me` | logged in | current user |
+| POST | `/auth/browser-session-group` | public, CSRF protected | establish/reuse the HttpOnly browser-group cookie; returns 204 |
+| POST | `/auth/login` | public, CSRF protected | `{ email, password }`, returns `{ sessionId, user }` and sets a unique HttpOnly JWT cookie |
+| POST | `/auth/logout` | logged in, CSRF protected | revoke all active sessions in the current browser group; returns 204 |
+| GET | `/auth/me` | logged in | current user; requires and returns `X-Session-Id` |
 | POST | `/auth/password-setup/request-otp` | public | `{ email }` |
 | POST | `/auth/password-setup/verify-otp` | public | `{ email, otp }`, returns `{ message, verificationGrant }` |
 | POST | `/auth/password-setup/set-password` | public | `{ email, verificationGrant, password, confirmPassword, recaptchaToken }` |
@@ -315,24 +332,33 @@ There are no `/dashboard` endpoints. The frontend calculates the totals and char
 ### Services and activity
 | Method | Route | Access | Purpose |
 |---|---|---|---|
-| GET | `/services` | logged in | my built-in services: `[{ name, canSubmit, canApprove }]` |
-| GET | `/services/configured` | logged in | my custom services: `{ services: [{ name, status }] }` |
+| GET | `/services` | logged in | accessible built-in services, including `serviceId`, `name`, `restricted`, `isSelected`, `hasAccess`, `canSubmit`, and `canApprove` |
+| GET | `/services/configured` | logged in | accessible custom services with `serviceId`, `name`, `restricted`, `isSelected`, `hasAccess`, and `status` |
 | POST | `/activity/service-opened` | logged in | `{ serviceName }`, logs the visit; 204, 403 or 404 |
 
 ### Administration
+Selected employee counts include only active, non-deleted employees with an allowed permission. Access to an enabled, unrestricted service does not require a selection.
+
 | Method | Route | Access | Purpose |
 |---|---|---|---|
 | GET | `/admin/administrators` | Admin | list Admins |
-| GET | `/admin/services` | Admin | `{ services: [{ name, isEnabled }] }` |
+| GET | `/admin/services` | Admin | `{ services: [{ serviceId, name, displayName, isEnabled, restricted, selectedEmployeeCount }] }`; `serviceId` and `name` remain the immutable service key |
 | PUT | `/admin/services/availability` | Admin | `{ serviceName, isEnabled }` |
-| GET | `/admin/service-permissions` | Admin | services and every employee's permissions |
-| POST | `/admin/service-permissions` | Admin | add a custom service: `{ name }` |
-| GET | `/admin/service-permissions/{employeeCode}` | Admin | `{ employeeCode, performance, timesheet }` |
-| PUT | `/admin/service-permissions/{employeeCode}` | Admin | `{ service, isAllowed }` |
+| PUT | `/admin/services/restriction` | Admin | `{ serviceName, restricted }`; saves restriction status immediately and preserves selections |
+| PUT | `/admin/services/{serviceId}/name` | Admin | `{ displayName }`; renames the visible label while preserving the service ID, permission rows, routes and functional key |
+| DELETE | `/admin/services/{serviceId}` | Admin | Soft-deletes a manually added service; built-in `Performance` and `Timesheet` IDs return `409`; permissions and activity history are retained |
+| GET | `/admin/service-permissions` | Admin | service settings and every non-deleted employee's selected and effective access state per service |
+| POST | `/admin/service-permissions` | Admin | add a custom service, initially enabled and unrestricted with zero selections: `{ name }`; the supplied name becomes both the immutable service ID and initial display name |
+| GET | `/admin/service-permissions/{employeeCode}` | Admin | built-in employee selection/effective-access state plus legacy `performance` and `timesheet` access flags |
+| PUT | `/admin/service-permissions/{employeeCode}` | Admin | idempotently save one selection: `{ service, isAllowed }`; response includes service ID, restriction, selected count, selection and effective access |
+| GET | `/admin/audit-logs` | Admin | Filter and page administrative changes |
+| GET | `/admin/audit-logs/{id}` | Admin | Read one historical change |
 | GET | `/admin/activity-logs` | Admin | paged log |
 | GET | `/admin/activity-logs/export` | Admin | CSV, same filters |
 
 Activity log filters: `employeeCode`, `activityType`, `serviceName`, `result`, `fromDate`, `toDate`. The list also takes `page` and `pageSize` (1 to 100, default 25) and returns `{ records, totalRecords, currentPage, pageSize, totalPages }`.
+
+`serviceId` is the stable key stored in `ServiceCatalog.Name` and `ServicesPermission.Service`. `displayName` is the editable label. Rename and delete operations address the stable key. Renaming updates only the display label; soft deletion hides a custom service from active catalog responses without deleting its permission rows or historical Activity Logs.
 
 ### Timesheet: employee
 | Method | Route | Access | Purpose |
@@ -379,6 +405,14 @@ The `projectmanager/*` actions (create, delete and assign projects) are marked `
 
 Submitting also depends on the service gates in section 4.
 
+### Service access
+
+- `IsEnabled` is the global operational switch. A disabled service is unavailable regardless of restriction or selection.
+- When `Restricted` is false, every active, non-deleted employee has access to an enabled service. Selection remains saved and visible but does not affect effective access.
+- When `Restricted` is true, an employee has access only when their `ServicesPermission` row has `IsAllowed = true`. Missing or false rows mean unselected and denied.
+- Admin role does not bypass service restrictions. Admin-only service management APIs remain available to Admins.
+- The service-permissions PUT and restriction PUT save independently; clients do not need a bulk save. Responses distinguish `isSelected` from `hasAccess` and report `selectedEmployeeCount`.
+
 ## 11. Conventions
 
 - JSON is camelCase and enums are sent as strings. Timesheet dates are `yyyy-MM-dd`.
@@ -423,3 +457,38 @@ Still open:
 1. Can employees start a new set of objectives for a new period? Right now they submit only once.
 2. Should there be a "forgot password" flow?
 3. Should rejecting a timesheet require a reason, as it does for objectives?
+
+### Administrative Audit Trail
+
+Both GET routes use the existing authenticated browser session and require Admin. Missing or invalid sessions return 401, other roles return 403. Responses are marked no-store. There are no audit mutation endpoints.
+
+- GET /api/admin/audit-logs accepts page (default 1), pageSize (default 25, range 1-100), search (up to 200 characters), action, entityType, fromDate and toDate. Search matches part of the actor name or code, entity name or ID, or affected employee details. Action and entity type are exact filters. Dates are inclusive UTC calendar days in YYYY-MM-DD format. Invalid ranges, pagination and malformed dates return 400.
+- The response contains page, pageSize, totalCount and items sorted by occurredAt descending, then id descending. GET /api/admin/audit-logs/{id} returns one item or 404.
+
+Example item for a restricted, enabled service
+
+```json
+{
+  "id": 42,
+  "performedByUserId": 7,
+  "performedByEmployeeCode": "E007",
+  "performedByName": "Example Admin",
+  "action": "Employee Access Granted",
+  "entityType": "Service",
+  "entityId": "Travel",
+  "entityName": "Travel Requests",
+  "oldValues": { "IsSelected": false, "HasAccess": false },
+  "newValues": { "IsSelected": true, "HasAccess": true },
+  "occurredAt": "2026-12-20T12:00:00Z",
+  "result": "Success",
+  "details": "E023 — Example Employee"
+}
+```
+
+Snapshots are JSON objects with case-sensitive field names. Creation has null oldValues. Updates contain only changed fields. A single save can produce multiple distinct actions. Unchanged selections produce no record. HasAccess appears only when effective access changes. Service identity uses the immutable key. Employee and department IDs are decimal strings. Employee details retain the employee code. Names reflect the time of the operation.
+
+- Employee actions include Employee Created, Employee Updated, Employee Deleted, Employee Activated, Employee Deactivated, Role Assigned, Role Removed, Manager Changed and Department Changed.
+- Service actions include Service Created, Service Renamed, Service Deleted, Service Restricted, Service Unrestricted, Service Enabled, Service Disabled, Employee Access Granted and Employee Access Revoked.
+- Department actions include Department Created and Department Updated. Department deletion is unsupported.
+
+Only committed changes are recorded. AuditLogs is independent of authentication and service ActivityLogs. An audit persistence error rolls back the administrative transaction.

@@ -10,6 +10,7 @@ namespace PerformanceApi.Services;
 public class TokenService
 {
     public const string TokenVersionClaim = "tokenVersion";
+    public const string BrowserGroupClaim = "browserGroupId";
 
     private readonly IConfiguration _config;
 
@@ -18,16 +19,17 @@ public class TokenService
         _config = config;
     }
 
-    public (string Token, Guid SessionId, DateTime ExpiresAt) CreateToken(User user, string? role)
+    public (string Token, Guid SessionId, DateTime ExpiresAt) CreateToken(User user, string? role,
+        Guid browserGroupId, DateTime expires)
     {
         var key = new SymmetricSecurityKey(
             Encoding.UTF8.GetBytes(_config["Jwt:Key"]!));
 
         var sessionId = Guid.NewGuid();
-        var expires = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.AddHours(8).ToUnixTimeSeconds()).UtcDateTime;
         var identity = new ClaimsIdentity(new[]
         {
             new Claim("jti", sessionId.ToString()),
+            new Claim(BrowserGroupClaim, browserGroupId.ToString()),
             new Claim("userId", user.Id.ToString()),
             new Claim("departmentId", user.DepartmentId.ToString()),
             new Claim(TokenVersionClaim, user.TokenVersion.ToString(CultureInfo.InvariantCulture), ClaimValueTypes.Integer32)

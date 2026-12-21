@@ -1,3 +1,4 @@
+import { setDefaultCACertificates, getCACertificates } from 'node:tls';
 import assert from 'node:assert/strict';
 import { createHmac, pbkdf2Sync, randomBytes } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
@@ -6,12 +7,18 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
 
+if (process.env.NODE_EXTRA_CA_CERTS)
+  setDefaultCACertificates([...getCACertificates(), readFileSync(process.env.NODE_EXTRA_CA_CERTS, 'utf8')]);
+
 process.chdir(fileURLToPath(new URL('../', import.meta.url)));
 const database = process.argv[2];
 assert.match(database ?? '', /^PerformanceDb_Jana_(?:Role|Employee)Rehearsal_\d{8}_\d{6}_\d{3}$/);
 const sqlServer = '(localdb)\\MSSQLLocalDB';
 const connection = 'Server=' + sqlServer + ';Database=' + database + ';Integrated Security=True;Encrypt=False';
-const url = 'http://127.0.0.1:17396';
+const url = 'https://localhost:17396';
+const origin = 'https://localhost:5173';
+const sessionsOnly = process.argv[3] === '--sessions-only';
+const claims = token => JSON.parse(Buffer.from(token.split('.')[1], 'base64url'));
 const password = randomBytes(24).toString('hex');
 const salt = randomBytes(16);
 const header = Buffer.alloc(13);
@@ -36,17 +43,42 @@ function sql(query) {
   return result.stdout.trim();
 }
 
-async function request(method, path, token, data) {
+async function request(method, path, token, data, extra = {}) {
   const response = await fetch(url + '/api/' + path, {
     method,
     headers: {
-      ...(token ? { Authorization: 'Bearer ' + token } : {}),
+      Origin: origin,
+      'X-CSRF': '1',
+      ...(token ? { Cookie: '__Host-EServices=' + token } : {}),
+      ...extra,
       ...(data ? { 'Content-Type': 'application/json' } : {}),
     },
     body: data ? JSON.stringify(data) : undefined,
   });
   const body = response.headers.get('content-type')?.includes('json')
     ? await response.json() : await response.text();
+  const cookie = response.headers.getSetCookie().find(value => value.startsWith('__Host-EServices='));
+  if (path === 'auth/login' && !response.ok) assert.equal(cookie, undefined);
+  if (path === 'auth/login' && response.ok) {
+    assert.ok(!('token' in body));
+    assert.match(cookie, /; secure/i);
+    assert.match(cookie, /; httponly/i);
+    assert.match(cookie, /; samesite=strict/i);
+    assert.match(cookie, /; path=\/(;|$)/i);
+    assert.doesNotMatch(cookie, /; domain=/i);
+    // Keep the cookie for replay tests separately from the API payload.
+    const jwt = cookie.split(';')[0].split('=')[1];
+    assert.equal(body.sessionId, claims(jwt).jti);
+    assert.equal(Date.parse(cookie.match(/expires=([^;]+)/i)[1]), claims(jwt).exp * 1000);
+    assert.ok(!JSON.stringify(body).includes(jwt));
+    return { status: response.status, body: { ...body, token: jwt } };
+  }
+  if (path === 'auth/logout') {
+    if (response.ok) assert.match(cookie, /^__Host-EServices=;.*expires=.*1970/i);
+    else assert.equal(cookie, undefined);
+  }
+  if (path === 'auth/me' && response.ok)
+    assert.equal(response.headers.get('X-Session-Id'), claims(token).jti);
   return { status: response.status, body };
 }
 
@@ -60,9 +92,97 @@ function login(email, credential = password) {
   return expectStatus(200, 'POST', 'auth/login', null, { email, password: credential });
 }
 
-try {
+async function testSessions(jwtKey) {
+  const bad = { email: emailFor(report), password: 'incorrect' };
+  const post = (path, token, headers) => request('POST', path, token, bad, headers);
+  for (const headers of [{ 'X-CSRF': '' }, { Origin: 'https://untrusted.example' }]) {
+    assert.equal((await post('auth/login', null, headers)).status, 403);
+    assert.equal((await post('auth/password-setup/request-otp', null, headers)).status, 403);
+  }
+  for (const source of [origin, 'https://untrusted.example']) {
+    const preflight = await fetch(url + '/api/auth/login', { method: 'OPTIONS', headers: {
+      Origin: source, 'Access-Control-Request-Method': 'POST',
+      'Access-Control-Request-Headers': 'content-type,x-csrf'
+    } });
+    assert.equal(preflight.headers.get('access-control-allow-origin'), source === origin ? origin : null);
+    if (source === origin) assert.equal(preflight.headers.get('access-control-allow-credentials'), 'true');
+  }
+  await expectStatus(401, 'POST', 'auth/login', null, bad);
+  const a = await login(emailFor(report)), b = await login(emailFor(report));
+  assert.notEqual(a.sessionId, b.sessionId);
+  assert.equal(claims(a.token).tokenVersion, claims(b.token).tokenVersion);
+  assert.equal(claims(a.token).exp - claims(a.token).iat, 28800);
+  assert.equal((await request('GET', 'auth/me', null, null, { Authorization: 'Bearer ' + a.token })).status, 401);
+  for (const headers of [{ 'X-CSRF': '' }, { Origin: 'https://untrusted.example' }])
+    assert.equal((await post('auth/logout', a.token, headers)).status, 403);
+  assert.equal((await post('auth/logout', b.token, { 'X-Session-Id': a.sessionId })).status, 409);
+  await expectStatus(200, 'GET', 'auth/me', a.token);
+  await expectStatus(204, 'POST', 'activity/service-opened', a.token, { serviceName: 'Timesheet' });
+  const input = a.token.split('.')[0] + '.' + Buffer.from(JSON.stringify({
+    ...claims(a.token), exp: Math.floor(Date.now() / 1000) - 1, nbf: 0
+  })).toString('base64url');
+  await expectStatus(401, 'GET', 'auth/me', input + '.' + createHmac('sha256', jwtKey).update(input).digest('base64url'));
+  const logouts = await Promise.all(Array.from({ length: 3 }, () =>
+    post('auth/logout', a.token, { 'X-Session-Id': a.sessionId })));
+  assert.deepEqual(logouts.map(result => result.status).sort(), [204, 401, 401]);
+  await expectStatus(401, 'GET', 'auth/me', a.token);
+  await expectStatus(200, 'GET', 'auth/me', b.token);
+  assert.equal(sql("SELECT COUNT(*) FROM dbo.RevokedSessions WHERE SessionId='" + a.sessionId + "'"), '1');
+  assert.equal(sql("SELECT COUNT(DISTINCT ActivityType) FROM dbo.ActivityLogs WHERE EmployeeCode='" + report +
+    "' AND ActivityType IN ('Login Attempt','Login Failed','Login Success','Service Opened','Logout')"), '5');
+  assert.equal(sql("SELECT COUNT(*) FROM dbo.ActivityLogs WHERE EmployeeCode='" + pending + "' AND ActivityType='Session Expired'"), '1');
+  console.log('PASS HTTPS cookies, CSRF, CORS, independent sessions, expiry, logout replay, activity and worker');
+  const relogin = (token, code = report) =>
+    expectStatus(200, 'POST', 'auth/login', token, { email: emailFor(code), password });
+  const original = await login(emailFor(report));
+  await expectStatus(401, 'POST', 'auth/login', original.token, bad);
+  await expectStatus(200, 'GET', 'auth/me', original.token);
+  const replaced = await relogin(original.token);
+  assert.notEqual(replaced.sessionId, original.sessionId);
+  assert.equal(claims(replaced.token).tokenVersion, claims(original.token).tokenVersion);
+  await expectStatus(401, 'GET', 'auth/me', original.token);
+  await expectStatus(200, 'GET', 'auth/me', replaced.token);
+  await expectStatus(200, 'GET', 'auth/me', b.token);
+  const switched = await relogin(replaced.token, manager);
+  assert.notEqual(switched.user.id, replaced.user.id);
+  await expectStatus(401, 'GET', 'auth/me', replaced.token);
+  await expectStatus(200, 'GET', 'auth/me', switched.token);
+  for (const stale of [original.token, 'invalid', b.token.split('.').slice(0, 2).join('.') + '.AAAA',
+      input + '.' + createHmac('sha256', jwtKey).update(input).digest('base64url')]) {
+    const fresh = await relogin(stale);
+    await expectStatus(200, 'GET', 'auth/me', fresh.token);
+  }
+  for (const old of [original, replaced]) {
+    assert.equal(sql("SELECT COUNT(*) FROM dbo.RevokedSessions r JOIN dbo.ActivityLogs l ON l.SessionId=r.SessionId " +
+      "WHERE r.UserId=l.UserId AND l.UserId=" + old.user.id + " AND r.SessionId='" + old.sessionId +
+      "' AND l.ActivityType='Session Revoked' AND l.Details='Replaced by new login'"), '1');
+  }
+  await expectStatus(200, 'GET', 'auth/me', b.token);
+  console.log('PASS failed and successful re-login, account switching, stale cookies, independent device and revocation audit');
+  const path = 'users/' + b.user.id;
+  sql("INSERT dbo.UsersRole(EmployeeCode, RoleId) VALUES ('" + manager + "',1)");
+  try {
+    const admin = await login(emailFor(manager));
+    for (const [method, route, data] of [['PUT', '/role'], ['DELETE', '/role'],
+        ['PUT', '/status', { isActive: false }], ['DELETE', '']]) {
+      const pair = [await login(emailFor(report)), await login(emailFor(report))];
+      await expectStatus(204, method, path + route, admin.token, data);
+      if (route === '/status') await expectStatus(204, 'PUT', path + route, admin.token, { isActive: true });
+      for (const device of pair) {
+        await expectStatus(401, 'GET', 'auth/me', device.token);
+        assert.equal(sql("SELECT COUNT(*) FROM dbo.ActivityLogs WHERE ActivityType='Session Revoked' AND SessionId='" + device.sessionId + "'"), '1');
+      }
+    }
+    console.log('PASS role changes, deactivation/reactivation and soft deletion across devices');
+  } finally {
+    sql("DELETE FROM dbo.UsersRole WHERE EmployeeCode='" + manager + "'");
+    sql("DELETE FROM dbo.UsersRole WHERE EmployeeCode='" + report + "'");
+  }
+}
+
+async function run() {
   assert.equal(sql("SELECT CONCAT(RoleId, ':', RoleName) FROM dbo.[Role]"), '1:Admin');
-  assert.equal(sql("SELECT CONCAT(EmployeeCode, ':', RoleId) FROM dbo.UsersRole"), 'EMP002:1');
+  if (!sessionsOnly) assert.equal(sql("SELECT CONCAT(EmployeeCode, ':', RoleId) FROM dbo.UsersRole"), 'EMP002:1');
   assert.equal(sql("SELECT COUNT(*) FROM sys.tables WHERE schema_id=SCHEMA_ID('dbo') AND name IN ('LegacyRoleArchive','LegacyUsersRoleArchive')"), '0');
   assert.equal(sql("SELECT COUNT(*) FROM sys.tables WHERE schema_id=SCHEMA_ID('dbo') AND name IN ('Timesheets','TimesheetEntry','Projects','AvailableTasks','TaskAssignments','ProjectManagerAssignments')"), '6');
   assert.equal(sql("SELECT COUNT(*) FROM dbo.Users WHERE EmployeeCode IN ('EMP002','ZT159')"), '2');
@@ -90,7 +210,7 @@ try {
     server = spawn('dotnet.exe', [process.env.ROLE_TEST_API_DLL ?? 'bin/Release/net10.0/PerformanceApi.dll'], {
       windowsHide: true,
       env: {
-        ...process.env, ASPNETCORE_ENVIRONMENT: 'Production', ASPNETCORE_URLS: url,
+        ...process.env, ASPNETCORE_ENVIRONMENT: 'Production', ASPNETCORE_URLS: url, Cors__TrustedOrigins__0: origin,
         ConnectionStrings__DefaultConnection: connection,
         Otp__SecretKey: randomBytes(40).toString('hex'), Recaptcha__SecretKey: '',
         Jwt__Issuer: 'role-tests', Jwt__Audience: 'role-tests', Jwt__Key: jwtKey,
@@ -101,13 +221,19 @@ try {
     }
     let ready = false;
     for (let attempt = 0; attempt < 75 && server.exitCode === null; attempt++) {
-      const response = await request('GET', 'auth/me').catch(() => null);
+      const response = await request('GET', 'auth/me').catch(error => {
+        if (attempt > 25) throw error;
+        return null;
+      });
+      if (response && response.status !== 401) throw Error('Unexpected readiness status ' + response.status);
       if (response?.status === 401) { ready = true; break; }
       await sleep(200);
     }
     assert.ok(ready, serverOutput);
   }
   await startApi();
+
+  if (sessionsOnly) return testSessions(jwtKey);
 
   const originalLogin = seededPassword && await request('POST', 'auth/login', null,
     { email: halaEmail, password: seededPassword });
@@ -160,7 +286,7 @@ try {
   await expectStatus(200, 'GET', 'admin/service-permissions', hala.token);
   await expectStatus(201, 'POST', 'admin/service-permissions', hala.token, { name: 'Role service ' + suffix });
   const regular = await login(emailFor(manager));
-  const claims = token => JSON.parse(Buffer.from(token.split('.')[1], 'base64url'));
+
   const session = claims(regular.token);
   assert.match(session.jti, /^[0-9a-f-]{36}$/);
   assert.ok(Math.abs(session.exp - session.iat - 28800) <= 1);
@@ -452,6 +578,10 @@ try {
   });
   assert.equal(rejected.message, 'reCAPTCHA verification failed.');
   console.log('PASS concurrent demotion and deactivation, role and status token revocation, hierarchy, individual override, logout, and request validation');
+}
+
+try {
+  await run();
 } finally {
   if (server && server.exitCode === null) {
     server.kill();
