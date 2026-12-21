@@ -270,6 +270,132 @@ namespace PerformanceApi.Migrations
                     b.ToTable("Objectives");
                 });
 
+            modelBuilder.Entity("PerformanceApi.Models.OvertimeHistoryEvent", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("Action")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<DateTime>("ActionAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int>("ActorId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("ActorPosition")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<string>("CompensationType")
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<string>("NewStatus")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<int>("OvertimeRequestId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("PreviousCompensationType")
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<string>("PreviousStatus")
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<string>("ReturnReason")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ActorId");
+
+                    b.HasIndex("OvertimeRequestId", "ActionAtUtc", "Id");
+
+                    b.ToTable("OvertimeHistoryEvents");
+                });
+
+            modelBuilder.Entity("PerformanceApi.Models.OvertimeRequest", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("CompensationType")
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<int>("EmployeeId")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime>("EndDateTime")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("OvertimeType")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<int?>("ProjectId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<string>("RejectionReason")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<DateTime?>("ReviewedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int?>("ReviewedBy")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime>("StartDateTime")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<DateTime>("SubmittedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int>("TotalMinutes")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("EmployeeId");
+
+                    b.HasIndex("ProjectId");
+
+                    b.HasIndex("ReviewedBy");
+
+                    b.ToTable("OvertimeRequests", t =>
+                        {
+                            t.HasCheckConstraint("CK_OvertimeRequests_Status", "[Status] IN ('Submitted', 'ReturnedByManager', 'Approved', 'Rejected')\r\nOR ([OvertimeType] = 'Project' AND [Status] IN ('ApprovedByManager', 'ReturnedByProjectManager'))");
+                        });
+                });
+
             modelBuilder.Entity("PerformanceApi.Models.PasswordSetupToken", b =>
                 {
                     b.Property<int>("Id")
@@ -460,6 +586,10 @@ namespace PerformanceApi.Migrations
                         .HasMaxLength(150)
                         .HasColumnType("nvarchar(150)");
 
+                    b.Property<string>("ProjectManagerCode")
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
                     b.Property<int>("TokenVersion")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("int")
@@ -473,6 +603,8 @@ namespace PerformanceApi.Migrations
                         .IsUnique();
 
                     b.HasIndex("ManagerCode");
+
+                    b.HasIndex("ProjectManagerCode");
 
                     b.ToTable("Users", null, t =>
                         {
@@ -703,6 +835,44 @@ namespace PerformanceApi.Migrations
                         .OnDelete(DeleteBehavior.NoAction);
                 });
 
+            modelBuilder.Entity("PerformanceApi.Models.OvertimeHistoryEvent", b =>
+                {
+                    b.HasOne("PerformanceApi.Models.User", null)
+                        .WithMany()
+                        .HasForeignKey("ActorId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PerformanceApi.Models.OvertimeRequest", "OvertimeRequest")
+                        .WithMany()
+                        .HasForeignKey("OvertimeRequestId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("OvertimeRequest");
+                });
+
+            modelBuilder.Entity("PerformanceApi.Models.OvertimeRequest", b =>
+                {
+                    b.HasOne("PerformanceApi.Models.User", null)
+                        .WithMany()
+                        .HasForeignKey("EmployeeId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("TimeSheetSystem.Models.Project", "Project")
+                        .WithMany()
+                        .HasForeignKey("ProjectId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("PerformanceApi.Models.User", null)
+                        .WithMany()
+                        .HasForeignKey("ReviewedBy")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("Project");
+                });
+
             modelBuilder.Entity("PerformanceApi.Models.PasswordSetupToken", b =>
                 {
                     b.HasOne("PerformanceApi.Models.User", "User")
@@ -746,6 +916,12 @@ namespace PerformanceApi.Migrations
                     b.HasOne("PerformanceApi.Models.User", null)
                         .WithMany()
                         .HasForeignKey("ManagerCode")
+                        .HasPrincipalKey("EmployeeCode")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("PerformanceApi.Models.User", null)
+                        .WithMany()
+                        .HasForeignKey("ProjectManagerCode")
                         .HasPrincipalKey("EmployeeCode")
                         .OnDelete(DeleteBehavior.Restrict);
 

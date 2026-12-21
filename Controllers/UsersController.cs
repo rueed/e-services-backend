@@ -475,6 +475,9 @@ public class UsersController : ControllerBase
                 u.ManagerCode == user.EmployeeCode &&
                 u.IsActive);
 
+        bool isProjectManager = user.IsActive && await _db.Users.AnyAsync(u =>
+            u.ProjectManagerCode == user.EmployeeCode && u.IsActive);
+
         return new UserDto
         {
             Id = user.Id,
@@ -487,11 +490,13 @@ public class UsersController : ControllerBase
             DepartmentId = user.DepartmentId,
 
             ManagerCode = user.ManagerCode,
+            ProjectManagerCode = user.ProjectManagerCode,
             ManagerName = user.ManagerName,
             ManagerEmail = user.ManagerEmail,
 
             IsActive = user.IsActive,
             IsManager = isManager,
+            IsProjectManager = isProjectManager,
 
             Role = role
         };

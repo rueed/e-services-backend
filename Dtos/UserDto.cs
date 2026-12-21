@@ -1,4 +1,4 @@
-﻿namespace PerformanceApi.Dtos;
+namespace PerformanceApi.Dtos;
 
 public class UserDto
 {
@@ -13,11 +13,13 @@ public class UserDto
     public int DepartmentId { get; set; }
 
     public string? ManagerCode { get; set; }
+    public string? ProjectManagerCode { get; set; }
     public string? ManagerName { get; set; }
     public string? ManagerEmail { get; set; }
 
     public bool IsActive { get; set; }
     public bool IsManager { get; set; }
+    public bool IsProjectManager { get; set; }
 
     public string? Role { get; set; }
 }

@@ -46,10 +46,11 @@ builder.Services.AddHttpClient<RecaptchaService>(client =>
 {
     client.Timeout = TimeSpan.FromSeconds(10);
 });
-// Timesheet services
+// Timesheet and Overtime services
 builder.Services.AddScoped<TimeSheetService>();
-
-
+builder.Services.AddScoped<OvertimeService>();
+builder.Services.AddScoped<ManagerOvertimeService>();
+builder.Services.AddScoped<ProjectManagerOvertimeService>();
 
 builder.Services.AddScoped<IEmployeeDirectory, EmployeeDirectory>();
 
@@ -83,6 +84,7 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
 builder.Services.AddScoped<IAuthorizationHandler, PerformanceApi.Authorization.ManagerHandler>();
 builder.Services.AddScoped<IAuthorizationHandler, ServiceSubmissionHandler>();
 builder.Services.AddScoped<IAuthorizationHandler, ServiceEnabledHandler>();
+builder.Services.AddScoped<IAuthorizationHandler, PerformanceApi.Authorization.ProjectManagerHandler>();
 builder.Services.AddAuthorization(options =>
 {
     options.AddPolicy(ServiceEnabledRequirement.PerformancePolicy, policy =>
@@ -96,6 +98,10 @@ builder.Services.AddAuthorization(options =>
         policy.RequireAuthenticatedUser().AddRequirements(new ServiceSubmissionRequirement("Performance")));
     options.AddPolicy(ServiceSubmissionRequirement.TimesheetPolicy, policy =>
         policy.RequireAuthenticatedUser().AddRequirements(new ServiceSubmissionRequirement("Timesheet")));
+
+    options.AddPolicy("ProjectManager", policy =>
+        policy.RequireAuthenticatedUser()
+              .AddRequirements(new PerformanceApi.Authorization.ProjectManagerRequirement()));
 });
 builder.Services.AddOpenApi();
 builder.Services.AddSwaggerGen();

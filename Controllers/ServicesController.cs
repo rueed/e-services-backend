@@ -60,6 +60,9 @@ public class ServicesController : ControllerBase
         bool isManager = await _db.Users.AnyAsync(u =>
             u.ManagerCode == user.EmployeeCode && u.IsActive);
 
+        bool isProjectManager = await _db.Users.AnyAsync(u =>
+            u.ProjectManagerCode == user.EmployeeCode && u.IsActive);
+
         var services = new List<object>();
 
         var enabled = await _db.ConfiguredServices
@@ -71,9 +74,15 @@ public class ServicesController : ControllerBase
             if (!enabled.Contains(name, StringComparer.OrdinalIgnoreCase)) continue;
 
             bool canSubmit = await _roles.CanSubmitAsync(user.EmployeeCode, name, HttpContext.RequestAborted);
-            if (canSubmit || isManager)
+            // project managers review Timesheets of their project members, so they see Timesheet too
+            bool canSee = canSubmit || isManager || (name == "Timesheet" && isProjectManager);
+            if (canSee)
                 services.Add(new { name, canSubmit, canApprove = isManager });
         }
+        // Overtime is not in the service catalog yet: everyone may use it unless an admin blocked them
+        bool canSubmitOvertime = await _roles.CanSubmitAsync(user.EmployeeCode, "Overtime", HttpContext.RequestAborted);
+        if (canSubmitOvertime || isManager || isProjectManager)
+            services.Add(new { name = "Overtime", canSubmit = canSubmitOvertime, canApprove = isManager });
 
         return Ok(services);
     }

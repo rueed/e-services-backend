@@ -47,13 +47,15 @@ public class AppDbContext : DbContext
     public DbSet<ServicesPermission> ServicesPermissions => Set<ServicesPermission>();
     public DbSet<ConfiguredService> ConfiguredServices => Set<ConfiguredService>();
 
-    // Sereen: Timesheet and Project Management
+    // Sereen: Timesheet, Overtime and Project Management
     public DbSet<TimeSheet> Timesheets { get; set; }
     public DbSet<TimeSheetEntry> TimesheetEntry { get; set; }
     public DbSet<AvailableTask> AvailableTasks { get; set; }
     public DbSet<TaskAssignment> TaskAssignments { get; set; }
     public DbSet<Project> Projects { get; set; }
     public DbSet<ProjectManagerAssignment> ProjectManagerAssignments { get; set; }
+    public DbSet<OvertimeRequest> OvertimeRequests { get; set; }
+    public DbSet<OvertimeHistoryEvent> OvertimeHistoryEvents => Set<OvertimeHistoryEvent>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -139,6 +141,54 @@ public class AppDbContext : DbContext
             .HasForeignKey(t => t.CreatedByManagerId)
             .OnDelete(DeleteBehavior.Restrict);
 
+// Overtime relationships ==========
+
+modelBuilder.Entity<OvertimeHistoryEvent>(entity =>
+{
+    entity.Property(entry => entry.Action).HasConversion<string>().HasMaxLength(20);
+    entity.HasIndex(entry => new { entry.OvertimeRequestId, entry.ActionAtUtc, entry.Id });
+    entity.HasOne(entry => entry.OvertimeRequest)
+        .WithMany()
+        .HasForeignKey(entry => entry.OvertimeRequestId)
+        .OnDelete(DeleteBehavior.Restrict);
+    entity.HasOne<User>()
+        .WithMany()
+        .HasForeignKey(entry => entry.ActorId)
+        .OnDelete(DeleteBehavior.Restrict);
+});
+
+// Keep Rejected valid for historical rows and the existing review API.
+// 4 status are allowed regardless of the overtime type 
+modelBuilder.Entity<OvertimeRequest>()
+    .ToTable(table => table.HasCheckConstraint("CK_OvertimeRequests_Status", """
+        [Status] IN ('Submitted', 'ReturnedByManager', 'Approved', 'Rejected')
+        OR ([OvertimeType] = 'Project' AND [Status] IN ('ApprovedByManager', 'ReturnedByProjectManager'))
+        """));
+
+
+modelBuilder.Entity<OvertimeRequest>()
+    .HasOne<User>()
+    .WithMany()
+    .HasForeignKey(x => x.EmployeeId)
+    .OnDelete(DeleteBehavior.Restrict);
+
+modelBuilder.Entity<OvertimeRequest>()
+    .HasOne(x => x.Project)
+    .WithMany()
+    .HasForeignKey(x => x.ProjectId)
+    .IsRequired(false)
+    .OnDelete(DeleteBehavior.Restrict);
+
+modelBuilder.Entity<OvertimeRequest>()
+    .HasOne<User>()
+    .WithMany()
+    .HasForeignKey(x => x.ReviewedBy)
+    .OnDelete(DeleteBehavior.Restrict);
+
+
+
+//=====================
+//=====================
         // Ruaa: Score has up to 5 digits, 2 after the decimal point (e.g. 100.00)
         modelBuilder.Entity<Evaluation>()
             .Property(e => e.Score)
@@ -170,6 +220,7 @@ public class AppDbContext : DbContext
                 "([IsDeleted] = 0 AND [DeletedAt] IS NULL) OR ([IsDeleted] = 1 AND [IsActive] = 0 AND [DeletedAt] IS NOT NULL)"));
 
             entity.Property(u => u.ManagerCode).HasMaxLength(50);
+            entity.Property(u => u.ProjectManagerCode).HasMaxLength(50);
             entity.Property(u => u.ManagerName).HasMaxLength(150);
             entity.Property(u => u.ManagerEmail).HasMaxLength(200);
 
@@ -181,6 +232,12 @@ public class AppDbContext : DbContext
             entity.HasOne<User>()
                   .WithMany()
                   .HasForeignKey(u => u.ManagerCode)
+                  .HasPrincipalKey(u => u.EmployeeCode)
+                  .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne<User>()
+                  .WithMany()
+                  .HasForeignKey(u => u.ProjectManagerCode)
                   .HasPrincipalKey(u => u.EmployeeCode)
                   .OnDelete(DeleteBehavior.Restrict);
         });

@@ -117,6 +117,9 @@ public class AuthController : ControllerBase
             u.IsActive
         );
 
+        bool isProjectManager = await _db.Users.AnyAsync(u =>
+            u.ProjectManagerCode == user.EmployeeCode && u.IsActive);
+
         return new UserDto
         {
             Id = user.Id,
@@ -129,11 +132,13 @@ public class AuthController : ControllerBase
             DepartmentId = user.DepartmentId,
 
             ManagerCode = user.ManagerCode,
+            ProjectManagerCode = user.ProjectManagerCode,
             ManagerName = user.ManagerName,
             ManagerEmail = user.ManagerEmail,
 
             IsActive = user.IsActive,
             IsManager = isManager,
+            IsProjectManager = isProjectManager,
 
             Role = role
         };
