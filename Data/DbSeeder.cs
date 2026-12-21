@@ -16,7 +16,7 @@ namespace PerformanceApi.Data;
 //   ceo@demo.com        Manager of the managers, no manager of their own, no objectives
 //   admin@demo.com      Admin who is also a manager. Objectives approved, not rated yet
 //   itadmin@demo.com    Admin who is not a manager (nobody reports to them), no objectives
-//   pm@demo.com         Project Manager: owns the Employee Portal and Mobile App projects, no team
+//   pm@demo.com         Project Manager: owns every project, no team of their own
 //   manager@demo.com    Engineering manager. Evaluation finished, approved as is
 //   sara@demo.com       Marketing manager. Rated, waiting for the CEO's review
 //   ziad@demo.com       Sales manager. Re-evaluated by the CEO, has to respond
@@ -51,7 +51,17 @@ namespace PerformanceApi.Data;
 //   inactive@demo.com   Deactivated, with a finished evaluation
 //   deleted@demo.com    Soft deleted
 //
+//   Projects and Timesheet
+//   pm@demo.com creates 6 projects and assigns them: Employee Portal and Mobile App to manager@demo.com,
+//   Brand Refresh to sara@demo.com, CRM Rollout to ziad@demo.com, Hiring Process Upgrade to
+//   admin@demo.com and Company Operations to ceo@demo.com. Each manager adds tasks to their project and
+//   assigns them to their team (the CEO's team is the other managers, itadmin@demo.com and pm@demo.com).
+//   Everyone with tasks filled last week (Sunday to Thursday, 8 hours a day) except mona@demo.com
+//   (not allowed to submit Timesheet) and hani@demo.com (never signed in). Within each team the weeks
+//   rotate: waiting for review, approved, rejected.
+//
 //   Overtime (Normal: manager only. Project: manager, then the Project Manager)
+//   Every active employee with a manager has at least one request. Some cases:
 //   noor@demo.com       Normal, waiting for the manager. Also a Project one approved last month
 //   reem@demo.com       Normal, waiting for the manager (Sales)
 //   maya@demo.com       Normal, returned by the manager: has to fix and resubmit
@@ -149,10 +159,11 @@ public static class DbSeeder
         var deleted = NewUser("EMP029", "Deleted Employee", "Marketing Specialist", "deleted@demo.com", mktDept, mkt);
         // Admin with no direct reports, so the admin pages can be tried without the manager pages
         var itAdmin = NewUser("EMP030", "Yousef Admin", "IT Administrator", "itadmin@demo.com", mgmtDept, ceo);
-        // Project Manager: Manager Demo reports to them for projects, so the Engineering team can file
-        // Project overtime. Nobody reports to them as a line manager.
+        // Project Manager: every manager reports to them for projects, so the PM can assign them projects.
+        // Nobody reports to them as a line manager.
         var pm = NewUser("EMP031", "Faris Jabri", "Project Manager", "pm@demo.com", engDept, ceo);
-        eng.ProjectManagerCode = pm.EmployeeCode;
+        foreach (var m in new[] { ceo, admin, eng, mkt, sales })
+            m.ProjectManagerCode = pm.EmployeeCode;
         db.SaveChanges();
 
         // two Admins: one who manages a team (EMP002) and one who manages nobody (EMP030).
@@ -409,12 +420,14 @@ public static class DbSeeder
         Eval(ceo, sales, 1, 86.5m, "The new pipeline reviews work well.");
         db.SaveChanges();
 
-        // ---------------------------------------------------------------- overtime
-        // Projects belong to the Project Manager, who assigns them to Manager Demo. Manager Demo gives
-        // the team tasks in them, and a task in a project is what lets an employee file Project overtime.
+        // ---------------------------------------------------------------- projects and tasks
+        // Same order as the app: the Project Manager creates projects and assigns them to managers, each
+        // manager adds tasks to their project and assigns them to their team. A task is what lets an
+        // employee fill a Timesheet and file Project overtime.
         var jordanToday = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, Overtime.Amman));
+        var tasksOf = new Dictionary<User, List<AvailableTask>>();
 
-        Project NewProject(string name, string description, int hours)
+        Project NewProject(string name, string description, int hours, User manager)
         {
             var p = new Project
             {
@@ -427,41 +440,120 @@ public static class DbSeeder
                 CreatedAt = DateTime.UtcNow.AddDays(-90),
             };
             db.Projects.Add(p);
+            // same check as AssignProject: the manager reports to this Project Manager and has a team
+            if (manager.ProjectManagerCode != pm.EmployeeCode)
+                throw new InvalidOperationException($"{manager.Email} does not report to the Project Manager.");
             db.ProjectManagerAssignments.Add(new ProjectManagerAssignment
             {
-                Project = p, ManagerId = eng.Id, AssignedBy = pm.Id, AssignedAt = DateTime.UtcNow.AddDays(-85)
+                Project = p, ManagerId = manager.Id, AssignedBy = pm.Id, AssignedAt = DateTime.UtcNow.AddDays(-85)
             });
             return p;
         }
 
-        void NewTask(Project project, string name, string description, params User[] employees)
+        void NewTask(Project project, User manager, string name, string description, params User[] employees)
         {
+            if (!db.ProjectManagerAssignments.Local.Any(a => a.Project == project && a.ManagerId == manager.Id))
+                throw new InvalidOperationException($"{project.Name} is not assigned to {manager.Email}.");
             var task = new AvailableTask
             {
                 Name = name,
                 Description = description,
                 StartDate = project.StartDate!.Value,
                 EndDate = project.EndDate!.Value,
-                CreatedByManagerId = eng.Id,
+                CreatedByManagerId = manager.Id,
                 Project = project,
             };
             db.AvailableTasks.Add(task);
             foreach (var e in employees)
+            {
+                if (e.ManagerCode != manager.EmployeeCode)
+                    throw new InvalidOperationException($"{e.Email} is not in the team of {manager.Email}.");
                 db.TaskAssignments.Add(new TaskAssignment
                 {
-                    Task = task, EmployeeId = e.Id, AssignedBy = eng.Id, AssignedAt = DateTime.UtcNow.AddDays(-80)
+                    Task = task, EmployeeId = e.Id, AssignedBy = manager.Id, AssignedAt = DateTime.UtcNow.AddDays(-80)
                 });
+                if (!tasksOf.TryGetValue(e, out var list)) tasksOf[e] = list = [];
+                list.Add(task);
+            }
         }
 
-        var portal = NewProject("Employee Portal", "Self-service portal for leave, payslips and requests.", 1200);
-        var mobile = NewProject("Mobile App", "iOS and Android app for the employee portal.", 800);
-        NewTask(portal, "Portal backend", "APIs for leave and payslip requests.", noor, omar, rana);
-        NewTask(portal, "Portal screens", "Leave and payslip pages.", maya, lina);
-        NewTask(mobile, "Mobile release", "Build, test and publish the app.", tariq, fadi, lina);
+        var sami = db.Users.Local.Single(u => u.EmployeeCode == "EMP012");
+        var hani = db.Users.Local.Single(u => u.EmployeeCode == "EMP025");
+
+        var portal = NewProject("Employee Portal", "Self-service portal for leave, payslips and requests.", 1200, eng);
+        var mobile = NewProject("Mobile App", "iOS and Android app for the employee portal.", 800, eng);
+        var brand = NewProject("Brand Refresh", "New brand guidelines, website content and launch campaign.", 600, mkt);
+        var crm = NewProject("CRM Rollout", "Move the sales team to the new CRM.", 500, sales);
+        var hiring = NewProject("Hiring Process Upgrade", "Faster interviews and a clear onboarding guide.", 300, admin);
+        var ops = NewProject("Company Operations", "Team management, reporting and internal support.", 900, ceo);
+
+        NewTask(portal, eng, "Portal backend", "APIs for leave and payslip requests.", noor, omar, rana, sami);
+        NewTask(portal, eng, "Portal screens", "Leave and payslip pages.", maya, lina, dana);
+        NewTask(portal, eng, "Testing and code review", "Review pull requests and test each release.",
+            noor, omar, rana, sami, maya, dana);
+        NewTask(mobile, eng, "Mobile release", "Build, test and publish the app.", tariq, fadi, lina);
+        NewTask(mobile, eng, "App store support", "Answer store reviews and fix reported crashes.", tariq, fadi);
+
+        NewTask(brand, mkt, "Brand guidelines", "Logo, colors and tone of voice.", khaled, huda, yazan);
+        NewTask(brand, mkt, "Website content", "Rewrite the main website pages.", khaled, salma, basel, nadia);
+        NewTask(brand, mkt, "Launch campaign", "Social posts, ads and the launch event.", huda, yazan, salma, basel, nadia);
+
+        NewTask(crm, sales, "Customer data cleanup", "Fix duplicates and missing contacts before the move.",
+            reem, hadi, adam, laith, mona);
+        NewTask(crm, sales, "CRM training", "Learn the new CRM and train new hires.", reem, hadi, adam, laith, mona);
+
+        NewTask(hiring, admin, "Interview process", "Shorter interview rounds and shared scorecards.", rola, hani);
+        NewTask(hiring, admin, "Onboarding guide", "First-week guide for new employees.", rola, hani);
+
+        NewTask(ops, ceo, "Team management", "One-to-ones, planning and team reviews.", admin, eng, mkt, sales);
+        NewTask(ops, ceo, "Monthly reporting", "Monthly numbers for the management meeting.",
+            admin, eng, mkt, sales, itAdmin, pm);
+        NewTask(ops, ceo, "IT and project support", "Accounts, devices and project tooling.", itAdmin, pm);
         db.SaveChanges();
 
-        // Ot(employee, manager, project or null for Normal, work day as days ago, start hour, hours, reason).
-        // The overtime ends by midnight on the work day, so every step must be under (work day - 1) days ago.
+        // ---------------------------------------------------------------- timesheets
+        // Last week, Sunday to Thursday, exactly 8 hours a day: what SubmitWeek requires. Weeks rotate
+        // inside each team so every manager has some waiting for review.
+        var lastSunday = jordanToday.AddDays(-(int)jordanToday.DayOfWeek - 7);
+        var submittedAt = lastSunday.AddDays(4).ToDateTime(new TimeOnly(17, 0)); // Thursday, like DateTime.Now
+        var reviewedAt = submittedAt.AddMinutes(90);
+        int[][] splits = [[300, 180], [240, 240], [360, 120], [180, 300], [480, 0]];
+        string[] rotation = ["Submitted", "Approved", "Rejected"];
+        var noTimesheet = new[] { mona, hani };
+
+        foreach (var team in tasksOf.Keys.Except(noTimesheet).GroupBy(e => e.ManagerCode).OrderBy(g => g.Key))
+        {
+            var manager = db.Users.Local.Single(u => u.EmployeeCode == team.Key);
+            int turn = 0;
+            foreach (var employee in team.OrderBy(e => e.EmployeeCode))
+            {
+                var status = rotation[turn++ % rotation.Length];
+                var tasks = tasksOf[employee];
+                for (int day = 0; day < 5; day++)
+                {
+                    var sheet = new TimeSheet
+                    {
+                        EmployeeId = employee.Id,
+                        WorkDate = lastSunday.AddDays(day),
+                        WeekStartDate = lastSunday,
+                        Status = status,
+                        SubmittedAt = submittedAt,
+                        ReviewedAt = status == "Submitted" ? null : reviewedAt,
+                        ApprovedBy = status == "Submitted" ? null : manager.Id,
+                    };
+                    int[] minutes = tasks.Count == 1 ? [480] : splits[day];
+                    for (int t = 0; t < minutes.Length; t++)
+                        if (minutes[t] > 0)
+                            sheet.Entries.Add(new TimeSheetEntry { Task = tasks[t], Minutes = minutes[t] });
+                    if (sheet.Entries.Sum(e => e.Minutes) != 480)
+                        throw new InvalidOperationException($"Demo timesheet of {employee.Email} is not 8 hours.");
+                    db.Timesheets.Add(sheet);
+                }
+            }
+        }
+        db.SaveChanges();
+
+        // ---------------------------------------------------------------- overtime
         Overtime Ot(User employee, User manager, Project? project, int workDaysAgo, int startHour, int hours,
             string reason) => new(db, employee, manager, pm, project, jordanToday, workDaysAgo, startHour, hours, reason);
 
@@ -494,6 +586,39 @@ public static class DbSeeder
         Ot(noor, eng, portal, 35, 18, 4, "Deployed the first portal version.").Submit(33)
             .Approve("Paid", 32)
             .PmApprove(31);
+
+        // --- everyone else: one request each ---
+        Ot(sami, eng, portal, 4, 17, 2, "Finished the payslip API tests.").Submit(2.6);
+        Ot(dana, eng, portal, 8, 17, 3, "Ran the full regression before the release.").Submit(6.5)
+            .Approve("TimeOff", 5);
+        Ot(salma, mkt, brand, 13, 17, 3, "Rewrote the About page for the new brand.").Submit(11.5)
+            .Approve("Paid", 10)
+            .PmApprove(9);
+        Ot(basel, mkt, null, 5, 18, 2, "Fixed broken links found by the SEO audit.").Submit(3.5);
+        Ot(nadia, mkt, brand, 9, 18, 4, "Set up the launch event venue.").Submit(7.5)
+            .Approve("Paid", 6.5)
+            .PmReturn("The launch event is next month. Please check the date.", 5);
+        Ot(hadi, sales, crm, 6, 17, 2, "Cleaned up duplicate customers before the move.").Submit(4.5);
+        Ot(adam, sales, null, 7, 18, 3, "Prepared quotes for three new clients.").Submit(5.5)
+            .Return("Please add the client names to the reason.", 4);
+        Ot(laith, sales, crm, 15, 17, 3, "Moved the support tickets to the new CRM.").Submit(13.5)
+            .Approve("TimeOff", 12)
+            .PmApprove(11);
+        Ot(mona, sales, null, 11, 18, 2, "Covered the support line during a busy evening.").Submit(9.5)
+            .Approve("Paid", 8);
+        Ot(rola, admin, hiring, 10, 17, 3, "Ran extra interviews for the open roles.").Submit(8.5)
+            .Approve("Paid", 7);
+        Ot(admin, ceo, ops, 5, 18, 2, "Prepared the quarterly team review.").Submit(3.6);
+        Ot(eng, ceo, null, 12, 19, 3, "Supported the team during the production incident.").Submit(10.5)
+            .Approve("TimeOff", 9);
+        Ot(mkt, ceo, ops, 17, 17, 3, "Finished the monthly marketing report.").Submit(15.5)
+            .Approve("Paid", 14)
+            .PmApprove(13);
+        Ot(sales, ceo, null, 3, 18, 2, "Closed the end-of-month deals.").Submit(1.6);
+        Ot(itAdmin, ceo, null, 8, 19, 3, "Replaced the office network switch.").Submit(6.5)
+            .Return("Please split the setup time from the testing time.", 5);
+        Ot(pm, ceo, null, 6, 18, 2, "Planned the next quarter's projects.").Submit(4.5)
+            .Approve("Paid", 3.5);
 
         db.SaveChanges();
         transaction.Commit();
@@ -672,6 +797,8 @@ public static class DbSeeder
             _employee = employee;
             _manager = manager;
             _pm = pm;
+            if (employee.ManagerCode != manager.EmployeeCode)
+                throw new InvalidOperationException($"Demo overtime of {employee.Email} needs their own manager.");
 
             // entered in Jordan local time, without a time zone, like the real form
             var start = today.AddDays(-workDaysAgo).ToDateTime(new TimeOnly(startHour, 0));

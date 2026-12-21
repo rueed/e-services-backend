@@ -634,10 +634,9 @@ namespace TimeSheetSystem.Services
             if (projectManagerCode == null)
                 return new List<ManagerDto>();
 
-            // Engineering managers must report to this Project Manager and have active direct reports.
+            // Managers of any department who report to this Project Manager and have active direct reports.
             return await _db.Users
                 .Where(user => user.IsActive && user.ProjectManagerCode == projectManagerCode &&
-                    user.Department!.Name == "Engineering" &&
                     _db.Users.Any(report => report.ManagerCode == user.EmployeeCode &&
                         report.IsActive && report.Id != user.Id))
                 .OrderBy(user => user.FullName)
