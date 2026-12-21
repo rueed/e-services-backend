@@ -13,7 +13,8 @@ namespace PerformanceApi.Data;
 //   Account             Case
 //   ------------------  ------------------------------------------------------------------
 //   ceo@demo.com        Manager of the managers, no manager of their own, no objectives
-//   admin@demo.com      The only Admin, also a manager. Objectives approved, not rated yet
+//   admin@demo.com      Admin who is also a manager. Objectives approved, not rated yet
+//   itadmin@demo.com    Admin who is not a manager (nobody reports to them), no objectives
 //   manager@demo.com    Engineering manager. Evaluation finished, approved as is
 //   sara@demo.com       Marketing manager. Rated, waiting for the CEO's review
 //   ziad@demo.com       Sales manager. Re-evaluated by the CEO, has to respond
@@ -131,9 +132,15 @@ public static class DbSeeder
         var mona = NewUser("EMP027", "Mona Jaber", "Support Agent", "mona@demo.com", salesDept, sales);
         var inactive = NewUser("EMP028", "Inactive Employee", "Software Engineer", "inactive@demo.com", engDept, eng);
         var deleted = NewUser("EMP029", "Deleted Employee", "Marketing Specialist", "deleted@demo.com", mktDept, mkt);
+        // Admin with no direct reports, so the admin pages can be tried without the manager pages
+        var itAdmin = NewUser("EMP030", "Yousef Admin", "IT Administrator", "itadmin@demo.com", mgmtDept, ceo);
 
-        // EMP002 must stay the only Admin: a migration and Scripts/TestAdministrativeRoles.mjs rely on it
-        db.UsersRoles.Add(new UsersRole { EmployeeCode = admin.EmployeeCode, RoleId = 1 });
+        // two Admins: one who manages a team (EMP002) and one who manages nobody (EMP030).
+        // The SimplifyAdministrativeRoles migration and Scripts/TestAdministrativeRoles.mjs expect EMP002
+        // as the only Admin, but they run on a copy of the real database, not on this demo data.
+        db.UsersRoles.AddRange(
+            new UsersRole { EmployeeCode = admin.EmployeeCode, RoleId = 1 },
+            new UsersRole { EmployeeCode = itAdmin.EmployeeCode, RoleId = 1 });
 
         // no row = allowed, so only the blocked services need one
         db.ServicesPermissions.AddRange(

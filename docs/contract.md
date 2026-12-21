@@ -106,7 +106,8 @@ Seeded in Development when the `Users` table is empty. Password for all: `Demo@1
 
 | Email | Access |
 |---|---|
-| `admin@demo.com` | Admin |
+| `admin@demo.com` | Admin, also manager of `rola@demo.com` and `hani@demo.com` |
+| `itadmin@demo.com` | Admin, not a manager (no direct reports) |
 | `ceo@demo.com` | Manager of the admin and both managers |
 | `manager@demo.com` | Manager (Engineering) |
 | `sara@demo.com` | Manager (Marketing) |
