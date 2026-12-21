@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Identity;
 using PerformanceApi.Models;
+using TimeSheetSystem.Models;
 
 namespace PerformanceApi.Data;
 
@@ -15,6 +16,7 @@ namespace PerformanceApi.Data;
 //   ceo@demo.com        Manager of the managers, no manager of their own, no objectives
 //   admin@demo.com      Admin who is also a manager. Objectives approved, not rated yet
 //   itadmin@demo.com    Admin who is not a manager (nobody reports to them), no objectives
+//   pm@demo.com         Project Manager: owns the Employee Portal and Mobile App projects, no team
 //   manager@demo.com    Engineering manager. Evaluation finished, approved as is
 //   sara@demo.com       Marketing manager. Rated, waiting for the CEO's review
 //   ziad@demo.com       Sales manager. Re-evaluated by the CEO, has to respond
@@ -48,6 +50,19 @@ namespace PerformanceApi.Data;
 //   mona@demo.com       Not allowed to submit Timesheet. Objectives approved, not rated yet
 //   inactive@demo.com   Deactivated, with a finished evaluation
 //   deleted@demo.com    Soft deleted
+//
+//   Overtime (Normal: manager only. Project: manager, then the Project Manager)
+//   noor@demo.com       Normal, waiting for the manager. Also a Project one approved last month
+//   reem@demo.com       Normal, waiting for the manager (Sales)
+//   maya@demo.com       Normal, returned by the manager: has to fix and resubmit
+//   yazan@demo.com      Normal, returned, then resubmitted: waiting for the manager again
+//   khaled@demo.com     Normal, approved as Paid
+//   huda@demo.com       Normal, approved as Time Off
+//   omar@demo.com       Project, waiting for the manager
+//   tariq@demo.com      Project, approved by the manager: waiting for the Project Manager
+//   fadi@demo.com       Project, returned by the Project Manager: back with the manager
+//   rana@demo.com       Project, approved by both
+//   lina@demo.com       Project, every step: returned by the PM, reapproved, then approved
 public static class DbSeeder
 {
     public static void Seed(AppDbContext db)
@@ -134,6 +149,11 @@ public static class DbSeeder
         var deleted = NewUser("EMP029", "Deleted Employee", "Marketing Specialist", "deleted@demo.com", mktDept, mkt);
         // Admin with no direct reports, so the admin pages can be tried without the manager pages
         var itAdmin = NewUser("EMP030", "Yousef Admin", "IT Administrator", "itadmin@demo.com", mgmtDept, ceo);
+        // Project Manager: Manager Demo reports to them for projects, so the Engineering team can file
+        // Project overtime. Nobody reports to them as a line manager.
+        var pm = NewUser("EMP031", "Faris Jabri", "Project Manager", "pm@demo.com", engDept, ceo);
+        eng.ProjectManagerCode = pm.EmployeeCode;
+        db.SaveChanges();
 
         // two Admins: one who manages a team (EMP002) and one who manages nobody (EMP030).
         // The SimplifyAdministrativeRoles migration and Scripts/TestAdministrativeRoles.mjs expect EMP002
@@ -387,6 +407,93 @@ public static class DbSeeder
         Eval(ceo, eng, 1, 90, "Excellent team leadership.");
         Eval(ceo, mkt, 1, 83, "Good growth in a tough quarter.");
         Eval(ceo, sales, 1, 86.5m, "The new pipeline reviews work well.");
+        db.SaveChanges();
+
+        // ---------------------------------------------------------------- overtime
+        // Projects belong to the Project Manager, who assigns them to Manager Demo. Manager Demo gives
+        // the team tasks in them, and a task in a project is what lets an employee file Project overtime.
+        var jordanToday = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, Overtime.Amman));
+
+        Project NewProject(string name, string description, int hours)
+        {
+            var p = new Project
+            {
+                Name = name,
+                Description = description,
+                TotalHours = hours,
+                StartDate = jordanToday.AddDays(-90),
+                EndDate = jordanToday.AddDays(90),
+                CreatedBy = pm.Id,
+                CreatedAt = DateTime.UtcNow.AddDays(-90),
+            };
+            db.Projects.Add(p);
+            db.ProjectManagerAssignments.Add(new ProjectManagerAssignment
+            {
+                Project = p, ManagerId = eng.Id, AssignedBy = pm.Id, AssignedAt = DateTime.UtcNow.AddDays(-85)
+            });
+            return p;
+        }
+
+        void NewTask(Project project, string name, string description, params User[] employees)
+        {
+            var task = new AvailableTask
+            {
+                Name = name,
+                Description = description,
+                StartDate = project.StartDate!.Value,
+                EndDate = project.EndDate!.Value,
+                CreatedByManagerId = eng.Id,
+                Project = project,
+            };
+            db.AvailableTasks.Add(task);
+            foreach (var e in employees)
+                db.TaskAssignments.Add(new TaskAssignment
+                {
+                    Task = task, EmployeeId = e.Id, AssignedBy = eng.Id, AssignedAt = DateTime.UtcNow.AddDays(-80)
+                });
+        }
+
+        var portal = NewProject("Employee Portal", "Self-service portal for leave, payslips and requests.", 1200);
+        var mobile = NewProject("Mobile App", "iOS and Android app for the employee portal.", 800);
+        NewTask(portal, "Portal backend", "APIs for leave and payslip requests.", noor, omar, rana);
+        NewTask(portal, "Portal screens", "Leave and payslip pages.", maya, lina);
+        NewTask(mobile, "Mobile release", "Build, test and publish the app.", tariq, fadi, lina);
+        db.SaveChanges();
+
+        // Ot(employee, manager, project or null for Normal, work day as days ago, start hour, hours, reason).
+        // The overtime ends by midnight on the work day, so every step must be under (work day - 1) days ago.
+        Overtime Ot(User employee, User manager, Project? project, int workDaysAgo, int startHour, int hours,
+            string reason) => new(db, employee, manager, pm, project, jordanToday, workDaysAgo, startHour, hours, reason);
+
+        // --- Normal ---
+        Ot(noor, eng, null, 4, 18, 3, "Fixed a production bug after the release.").Submit(2.5);
+        Ot(reem, sales, null, 3, 19, 2, "Prepared the proposal for a client meeting the next morning.").Submit(1.5);
+        Ot(maya, eng, null, 6, 17, 2, "Supported the support team with a data issue.").Submit(4.8)
+            .Return("The support call ended at 18:00. Please correct the end time.", 3.5);
+        Ot(yazan, mkt, null, 10, 17, 3, "Finished the campaign report.").Submit(8.5)
+            .Return("Please add which campaign this was for.", 7)
+            .Resubmit(5);
+        Ot(khaled, mkt, null, 9, 18, 4, "Ran the product launch live stream.").Submit(7.5).Approve("Paid", 6);
+        Ot(huda, mkt, null, 12, 16, 3, "Redesigned the event banners before printing.").Submit(10.5).Approve("TimeOff", 9);
+
+        // --- Project ---
+        Ot(omar, eng, portal, 5, 18, 3, "Finished the leave request API before the demo.").Submit(3.5);
+        Ot(tariq, eng, mobile, 7, 17, 4, "Fixed the build pipeline for the app store release.").Submit(5.5)
+            .Approve("Paid", 4);
+        Ot(fadi, eng, mobile, 11, 18, 3, "Tested the release on older phones.").Submit(9.5)
+            .Approve("TimeOff", 8)
+            .PmReturn("These hours are already in the release plan. Please check with the employee.", 6);
+        Ot(rana, eng, portal, 14, 17, 5, "Migrated the payslip data to the new tables.").Submit(12.5)
+            .Approve("TimeOff", 11)
+            .PmApprove(10);
+        Ot(lina, eng, mobile, 16, 18, 3, "Updated the app screens after user testing.").Submit(14.5)
+            .Approve("Paid", 13)
+            .PmReturn("Which task was this for?", 12)
+            .Approve("Paid", 11)
+            .PmApprove(9.5);
+        Ot(noor, eng, portal, 35, 18, 4, "Deployed the first portal version.").Submit(33)
+            .Approve("Paid", 32)
+            .PmApprove(31);
 
         db.SaveChanges();
         transaction.Commit();
@@ -542,5 +649,154 @@ public static class DbSeeder
             if (!allowed)
                 throw new InvalidOperationException($"Seed data for {_employee.Email}: '{step}' is not allowed here.");
         }
+    }
+    // One overtime request. Each step checks the status like OvertimeService, ManagerOvertimeService
+    // and ProjectManagerOvertimeService do, and writes the same history entry. Steps take "days ago"
+    // and must come after the overtime ended and after the previous step.
+    private sealed class Overtime
+    {
+        public static readonly TimeZoneInfo Amman = TimeZoneInfo.FindSystemTimeZoneById("Asia/Amman");
+
+        private readonly AppDbContext _db;
+        private readonly User _employee;
+        private readonly User _manager;
+        private readonly User _pm;
+        private readonly OvertimeRequest _request;
+        private readonly DateTime _now = DateTime.UtcNow;
+        private DateTime _last;
+
+        public Overtime(AppDbContext db, User employee, User manager, User pm, Project? project, DateOnly today,
+            int workDaysAgo, int startHour, int hours, string reason)
+        {
+            _db = db;
+            _employee = employee;
+            _manager = manager;
+            _pm = pm;
+
+            // entered in Jordan local time, without a time zone, like the real form
+            var start = today.AddDays(-workDaysAgo).ToDateTime(new TimeOnly(startHour, 0));
+            var end = start.AddHours(hours);
+            _last = TimeZoneInfo.ConvertTimeToUtc(end, Amman);
+
+            if (end.Date != start.Date || _last > _now)
+                Fail("must end on its work day and before now");
+            if (project != null && (DateOnly.FromDateTime(start) < project.StartDate ||
+                                    DateOnly.FromDateTime(end) > project.EndDate))
+                Fail("must be inside the project period");
+            if (project != null && !db.TaskAssignments.Local.Any(a =>
+                    a.EmployeeId == employee.Id && a.Task.ProjectId == project.Id))
+                Fail("needs a task in the project");
+            if (db.OvertimeRequests.Local.Any(o => o.EmployeeId == employee.Id && o.Status != "Rejected" &&
+                    o.StartDateTime < end && o.EndDateTime > start))
+                Fail("overlaps another request");
+
+            _request = new OvertimeRequest
+            {
+                EmployeeId = employee.Id,
+                Project = project,
+                OvertimeType = project == null ? "Normal" : "Project",
+                StartDateTime = start,
+                EndDateTime = end,
+                TotalMinutes = hours * 60,
+                Reason = reason,
+                Status = "Submitted",
+            };
+        }
+
+        private bool IsProject => _request.OvertimeType == "Project";
+
+        public Overtime Submit(double daysAgo)
+        {
+            var at = At(daysAgo);
+            _request.SubmittedAt = at;
+            _db.OvertimeRequests.Add(_request);
+            Log(OvertimeHistoryAction.Submitted, _employee, "Employee", "Submitted", null, null, at);
+            return this;
+        }
+
+        // the manager approves; a Project request then goes to the Project Manager
+        public Overtime Approve(string compensation, double daysAgo)
+        {
+            var returnedByPm = IsProject && _request.Status == "ReturnedByProjectManager";
+            Expect(_request.Status == "Submitted" || returnedByPm, "approve");
+            if (_request.CompensationType != null && _request.CompensationType != compensation)
+                Fail("must keep the compensation type when reapproved");
+            Review(returnedByPm ? OvertimeHistoryAction.Reapproved : OvertimeHistoryAction.Approved, _manager,
+                "Manager", IsProject ? "ApprovedByManager" : "Approved", compensation, null, At(daysAgo));
+            return this;
+        }
+
+        // the manager sends it back to the employee
+        public Overtime Return(string reason, double daysAgo)
+        {
+            Expect(_request.Status == "Submitted" || (IsProject && _request.Status == "ReturnedByProjectManager"),
+                "return");
+            Review(OvertimeHistoryAction.Returned, _manager, "Manager", "ReturnedByManager",
+                _request.CompensationType, reason, At(daysAgo));
+            return this;
+        }
+
+        public Overtime Resubmit(double daysAgo)
+        {
+            Expect(_request.Status == "ReturnedByManager", "resubmit");
+            var at = At(daysAgo);
+            Log(OvertimeHistoryAction.Resubmitted, _employee, "Employee", "Submitted", _request.CompensationType,
+                null, at);
+            _request.SubmittedAt = at;
+            _request.ReviewedBy = null;
+            _request.ReviewedAt = null;
+            _request.RejectionReason = null;
+            return this;
+        }
+
+        public Overtime PmApprove(double daysAgo)
+        {
+            Expect(_request.Status == "ApprovedByManager", "approve as Project Manager");
+            Review(OvertimeHistoryAction.Approved, _pm, "ProjectManager", "Approved", _request.CompensationType,
+                null, At(daysAgo));
+            return this;
+        }
+
+        public Overtime PmReturn(string reason, double daysAgo)
+        {
+            Expect(_request.Status == "ApprovedByManager", "return as Project Manager");
+            Review(OvertimeHistoryAction.Returned, _pm, "ProjectManager", "ReturnedByProjectManager",
+                _request.CompensationType, reason, At(daysAgo));
+            return this;
+        }
+
+        private void Review(OvertimeHistoryAction action, User actor, string position, string status,
+            string? compensation, string? reason, DateTime at)
+        {
+            Log(action, actor, position, status, compensation, reason, at);
+            _request.CompensationType = compensation;
+            _request.RejectionReason = reason;
+            _request.ReviewedBy = actor.Id;
+            _request.ReviewedAt = at;
+        }
+
+        // the history entry reads the old status, so it is written before the status changes
+        private void Log(OvertimeHistoryAction action, User actor, string position, string status,
+            string? compensation, string? reason, DateTime at)
+        {
+            _db.OvertimeHistoryEvents.Add(new OvertimeHistoryEvent(
+                _request, action, actor.Id, position, status, compensation, reason, at));
+            _request.Status = status;
+        }
+
+        private DateTime At(double daysAgo)
+        {
+            var at = _now.AddDays(-daysAgo);
+            if (at <= _last) Fail("has a step before the overtime ended or before the previous step");
+            return _last = at;
+        }
+
+        private void Expect(bool allowed, string step)
+        {
+            if (!allowed) Fail($"cannot {step} while {_request.Status}");
+        }
+
+        private void Fail(string problem) =>
+            throw new InvalidOperationException($"Demo overtime of {_employee.Email} {problem}.");
     }
 }

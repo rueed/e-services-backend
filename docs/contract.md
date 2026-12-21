@@ -108,6 +108,7 @@ Seeded in Development when the `Users` table is empty. Password for all: `Demo@1
 |---|---|
 | `admin@demo.com` | Admin, also manager of `rola@demo.com` and `hani@demo.com` |
 | `itadmin@demo.com` | Admin, not a manager (no direct reports) |
+| `pm@demo.com` | Project Manager: owns the Employee Portal and Mobile App projects, reviews their Project overtime |
 | `ceo@demo.com` | Manager of the admin and both managers |
 | `manager@demo.com` | Manager (Engineering) |
 | `sara@demo.com` | Manager (Marketing) |
