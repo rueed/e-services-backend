@@ -276,6 +276,10 @@ modelBuilder.Entity<OvertimeRequest>()
             entity.HasOne(h => h.Actor).WithMany()
                   .HasForeignKey(h => h.ActorEmployeeCode).HasPrincipalKey(u => u.EmployeeCode)
                   .OnDelete(DeleteBehavior.Restrict);
+            // the timeline keeps every step, so an objective with history cannot be deleted
+            entity.HasOne(h => h.Objective).WithMany()
+                  .HasForeignKey(h => h.ObjectiveId)
+                  .OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<Department>(entity =>

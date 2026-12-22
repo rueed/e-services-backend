@@ -370,6 +370,8 @@ namespace PerformanceApi.Migrations
 
                     b.HasIndex("EmployeeCode");
 
+                    b.HasIndex("ObjectiveId");
+
                     b.ToTable("HistoryEntries");
                 });
 
@@ -1053,7 +1055,14 @@ namespace PerformanceApi.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
+                    b.HasOne("PerformanceApi.Models.Objective", "Objective")
+                        .WithMany()
+                        .HasForeignKey("ObjectiveId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.Navigation("Actor");
+
+                    b.Navigation("Objective");
 
                     b.Navigation("User");
                 });

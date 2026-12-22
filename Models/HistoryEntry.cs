@@ -9,10 +9,11 @@ public class HistoryEntry
     // whose timeline this belongs to (the employee who owns the objective), FK to Users.EmployeeCode
     public string EmployeeCode { get; set; } = string.Empty;
 
+    // the objective this step is about, FK to Objectives.Id (optional, Restrict)
     public int? ObjectiveId { get; set; }
 
-    // snapshot of the title at the time, so it still reads fine even if the
-    // objective is later edited (or, in theory, removed)
+    // snapshot of the title at the time, so it still reads the same after the
+    // objective is edited (an objective with history cannot be deleted)
     public string? ObjectiveTitle { get; set; }
 
     public HistoryAction Action { get; set; }
@@ -27,4 +28,5 @@ public class HistoryEntry
 
     [JsonIgnore] public User? User { get; set; }
     [JsonIgnore] public User? Actor { get; set; }
+    [JsonIgnore] public Objective? Objective { get; set; }
 }
