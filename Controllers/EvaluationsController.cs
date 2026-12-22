@@ -5,6 +5,7 @@ using PerformanceApi.Authorization;
 using PerformanceApi.Data;
 using PerformanceApi.Dtos;
 using PerformanceApi.Models;
+using PerformanceApi.Services;
 
 namespace PerformanceApi.Controllers;
 
@@ -14,32 +15,38 @@ namespace PerformanceApi.Controllers;
 public class EvaluationsController : ControllerBase
 {
     private readonly AppDbContext _context;
+    private readonly PerformanceEmailNotifier _emails;
 
-    public EvaluationsController(AppDbContext context)
+    public EvaluationsController(AppDbContext context, PerformanceEmailNotifier emails)
     {
         _context = context;
+        _emails = emails;
     }
 
-    private int GetUserIdFromContext()
-    {
-        var value = User.FindFirst("userId")?.Value;
-        return int.TryParse(value, out var id) ? id : 0;
-    }
+    // The rating actions arrive as one request per objective (the frontend sends the whole
+    // batch in parallel); the notifier merges them into one email per batch.
 
-    private async Task<string?> GetEmployeeCodeAsync(int userId)
+    // The signed-in user's EmployeeCode (the token carries their numeric id).
+    private Task<string?> GetMyEmployeeCodeAsync()
     {
-        return await _context.Users
-            .Where(u => u.Id == userId)
+        var id = int.TryParse(User.FindFirst("userId")?.Value, out var value) ? value : 0;
+        return _context.Users
+            .Where(u => u.Id == id)
             .Select(u => u.EmployeeCode)
             .FirstOrDefaultAsync();
     }
+
+    private Task<ObjectiveDto> ToDtoAsync(int objectiveId) =>
+        _context.Objectives
+            .Where(o => o.Id == objectiveId)
+            .Select(ObjectiveDto.Projection)
+            .FirstAsync();
 
     [HttpGet("team-members")]
     [Authorize(Policy = "Manager")]
     public async Task<IActionResult> GetTeamMembers()
     {
-        var managerId = GetUserIdFromContext();
-        var managerCode = await GetEmployeeCodeAsync(managerId);
+        var managerCode = await GetMyEmployeeCodeAsync();
 
         var members = await _context.Users
             .Where(u => u.ManagerCode == managerCode && u.IsActive)
@@ -49,78 +56,39 @@ public class EvaluationsController : ControllerBase
         return Ok(members);
     }
 
-    [HttpPost]
+    // GET /api/evaluations/team-rating-gap (Manager)
+    // How far the manager's ratings are from their team's self-ratings: the average of
+    // |SelfRating - ManagerRating| over every objective of the manager's active team that
+    // has both ratings (an accepted rating counts as a gap of 0).
+    [HttpGet("team-rating-gap")]
     [Authorize(Policy = "Manager")]
-    public async Task<IActionResult> Create(CreateEvaluationDto dto)
+    public async Task<IActionResult> GetTeamRatingGap()
     {
-        var managerId = GetUserIdFromContext();
-        var managerCode = await GetEmployeeCodeAsync(managerId);
+        var managerCode = await GetMyEmployeeCodeAsync();
+        if (managerCode == null) return Unauthorized();
 
-        if (string.IsNullOrWhiteSpace(dto.Period))
-            return BadRequest(new { title = "Period is required" });
-
-        if (dto.Score < 0 || dto.Score > 100)
-            return BadRequest(new { title = "Score must be between 0 and 100" });
-
-        var isMyTeamMember = await _context.Users
-            .AnyAsync(u => u.Id == dto.UserId && u.ManagerCode == managerCode);
-
-        if (!isMyTeamMember)
-            return BadRequest(new { title = "This employee is not in your team" });
-
-        var evaluation = new Evaluation
-        {
-            UserId = dto.UserId,
-            ManagerId = managerId,
-            Period = dto.Period.Trim(),
-            Score = dto.Score,
-            Comment = dto.Comment.Trim(),
-            CreatedAt = DateTime.UtcNow
-        };
-
-        _context.Evaluations.Add(evaluation);
-        await _context.SaveChangesAsync();
-
-        return Ok(evaluation);
-    }
-
-    [HttpGet("mine")]
-    public async Task<IActionResult> GetMine()
-    {
-        var userId = GetUserIdFromContext();
-
-        var list = await _context.Evaluations
-            .Where(e => e.UserId == userId)
-            .OrderByDescending(e => e.CreatedAt)
+        var gaps = await _context.Objectives
+            .Where(o => o.User!.ManagerCode == managerCode && o.User.IsActive
+                     && o.SelfRating != null && o.ManagerRating != null)
+            .Select(o => Math.Abs(o.SelfRating!.Value - o.ManagerRating!.Value))
             .ToListAsync();
 
-        return Ok(list);
-    }
-
-    [HttpGet("team")]
-    [Authorize(Policy = "Manager")]
-    public async Task<IActionResult> GetTeam()
-    {
-        var managerId = GetUserIdFromContext();
-
-        var list = await _context.Evaluations
-            .Where(e => e.ManagerId == managerId)
-            .OrderByDescending(e => e.CreatedAt)
-            .ToListAsync();
-
-        return Ok(list);
+        return Ok(new TeamRatingGapDto(
+            gaps.Count == 0 ? null : Math.Round(gaps.Average(), 2),
+            gaps.Count));
     }
 
     [HttpPut("objectives/{id:int}/self")]
     public async Task<IActionResult> SaveSelfEvaluation(int id, SelfEvaluationDto dto)
     {
-        var userId = GetUserIdFromContext();
+        var employeeCode = await GetMyEmployeeCodeAsync();
+        if (employeeCode == null) return Unauthorized();
 
         if (dto.Rating < 1 || dto.Rating > 5)
             return BadRequest(new { title = "Rating must be between 1 and 5" });
 
         var objective = await _context.Objectives
-            .FirstOrDefaultAsync(o => o.Id == id && o.UserId == userId);
+            .FirstOrDefaultAsync(o => o.Id == id && o.EmployeeCode == employeeCode);
 
         if (objective == null)
             return NotFound(new { title = "Objective not found" });
@@ -137,26 +105,29 @@ public class EvaluationsController : ControllerBase
         await _context.SaveChangesAsync();
         _context.HistoryEntries.Add(new HistoryEntry
         {
-            UserId = userId,
+            EmployeeCode = employeeCode,
             ObjectiveId = objective.Id,
             ObjectiveTitle = objective.Title,
             Action = HistoryAction.SelfRated,
-            ActorUserId = userId,
+            ActorEmployeeCode = employeeCode,
             Note = $"Rated {dto.Rating}/5",
             CreatedAt = DateTime.UtcNow,
         });
         await _context.SaveChangesAsync();
+        _emails.Notify(PerformanceEmailKind.SelfRated, employeeCode, employeeCode,
+            [new PerformanceEmailItem(objective.Title, $"{dto.Rating}/5")]);
 
-        return Ok(objective);
+        return Ok(await ToDtoAsync(objective.Id));
     }
 
     [HttpGet("objectives/pending-evaluation")]
     public async Task<IActionResult> GetPendingEvaluation()
     {
-        var userId = GetUserIdFromContext();
+        var employeeCode = await GetMyEmployeeCodeAsync();
+        if (employeeCode == null) return Unauthorized();
 
         var list = await _context.Objectives
-            .Where(o => o.UserId == userId
+            .Where(o => o.EmployeeCode == employeeCode
                      && o.Status == ObjectiveStatus.Approved
                      && o.SelfRating == null)
             .Select(o => new { o.Id, o.Title })
@@ -169,15 +140,15 @@ public class EvaluationsController : ControllerBase
     [Authorize(Policy = "Manager")]
     public async Task<IActionResult> ReviewObjectiveRating(int id, ManagerRatingReviewDto dto)
     {
-        var managerId = GetUserIdFromContext();
-        var managerCode = await GetEmployeeCodeAsync(managerId);
+        var managerCode = await GetMyEmployeeCodeAsync();
+        if (managerCode == null) return Unauthorized();
 
         var objective = await _context.Objectives.FirstOrDefaultAsync(o => o.Id == id);
         if (objective == null)
             return NotFound(new { title = "Objective not found" });
 
         var isMyTeamMember = await _context.Users
-            .AnyAsync(u => u.Id == objective.UserId && u.ManagerCode == managerCode && u.IsActive);
+            .AnyAsync(u => u.EmployeeCode == objective.EmployeeCode && u.ManagerCode == managerCode && u.IsActive);
 
         if (!isMyTeamMember)
             return NotFound(new { title = "Objective not found" });
@@ -203,11 +174,11 @@ public class EvaluationsController : ControllerBase
 
             _context.HistoryEntries.Add(new HistoryEntry
             {
-                UserId = objective.UserId,
+                EmployeeCode = objective.EmployeeCode,
                 ObjectiveId = objective.Id,
                 ObjectiveTitle = objective.Title,
                 Action = HistoryAction.ManagerReEvaluated,
-                ActorUserId = managerId,
+                ActorEmployeeCode = managerCode,
                 Note = dto.Comment.Trim(),
                 CreatedAt = DateTime.UtcNow,
             });
@@ -221,25 +192,33 @@ public class EvaluationsController : ControllerBase
 
             _context.HistoryEntries.Add(new HistoryEntry
             {
-                UserId = objective.UserId,
+                EmployeeCode = objective.EmployeeCode,
                 ObjectiveId = objective.Id,
                 ObjectiveTitle = objective.Title,
                 Action = HistoryAction.ManagerApproved,
-                ActorUserId = managerId,
+                ActorEmployeeCode = managerCode,
                 CreatedAt = DateTime.UtcNow,
             });
         }
         await _context.SaveChangesAsync();
+        if (dto.Rating.HasValue)
+            _emails.Notify(PerformanceEmailKind.RatingsReEvaluated, objective.EmployeeCode, managerCode,
+                [new PerformanceEmailItem(objective.Title, $"your rating {objective.SelfRating}/5, manager's rating {objective.ManagerRating}/5")],
+                objective.ManagerComment);
+        else
+            _emails.Notify(PerformanceEmailKind.RatingsAccepted, objective.EmployeeCode, managerCode,
+                [new PerformanceEmailItem(objective.Title, $"{objective.ManagerRating}/5")]);
 
-        return Ok(objective);
+        return Ok(await ToDtoAsync(objective.Id));
     }
     [HttpPut("objectives/{id:int}/signoff")]
     public async Task<IActionResult> SignOffObjectiveRating(int id)
     {
-        var userId = GetUserIdFromContext();
+        var employeeCode = await GetMyEmployeeCodeAsync();
+        if (employeeCode == null) return Unauthorized();
 
         var objective = await _context.Objectives
-            .FirstOrDefaultAsync(o => o.Id == id && o.UserId == userId);
+            .FirstOrDefaultAsync(o => o.Id == id && o.EmployeeCode == employeeCode);
 
         if (objective == null)
             return NotFound(new { title = "Objective not found" });
@@ -253,27 +232,30 @@ public class EvaluationsController : ControllerBase
 
         _context.HistoryEntries.Add(new HistoryEntry
         {
-            UserId = userId,
+            EmployeeCode = employeeCode,
             ObjectiveId = objective.Id,
             ObjectiveTitle = objective.Title,
             Action = HistoryAction.EmployeeSignedOff,
-            ActorUserId = userId,
+            ActorEmployeeCode = employeeCode,
             CreatedAt = DateTime.UtcNow,
         });
         await _context.SaveChangesAsync();
-        return Ok(objective);
+        _emails.Notify(PerformanceEmailKind.SignedOff, employeeCode, employeeCode,
+            [new PerformanceEmailItem(objective.Title, $"final rating {objective.ManagerRating}/5")]);
+        return Ok(await ToDtoAsync(objective.Id));
     }
 
     [HttpPut("objectives/{id:int}/request-review")]
     public async Task<IActionResult> RequestReviewOnObjectiveRating(int id, EmployeeReviewRequestDto dto)
     {
-        var userId = GetUserIdFromContext();
+        var employeeCode = await GetMyEmployeeCodeAsync();
+        if (employeeCode == null) return Unauthorized();
 
         if (string.IsNullOrWhiteSpace(dto.Message))
             return BadRequest(new { title = "Please write a message explaining what you'd like reviewed" });
 
         var objective = await _context.Objectives
-            .FirstOrDefaultAsync(o => o.Id == id && o.UserId == userId);
+            .FirstOrDefaultAsync(o => o.Id == id && o.EmployeeCode == employeeCode);
 
         if (objective == null)
             return NotFound(new { title = "Objective not found" });
@@ -289,16 +271,21 @@ public class EvaluationsController : ControllerBase
 
         _context.HistoryEntries.Add(new HistoryEntry
         {
-            UserId = userId,
+            EmployeeCode = employeeCode,
             ObjectiveId = objective.Id,
             ObjectiveTitle = objective.Title,
             Action = HistoryAction.EmployeeRequestedReview,
-            ActorUserId = userId,
+            ActorEmployeeCode = employeeCode,
             Note = dto.Message.Trim(),
             CreatedAt = DateTime.UtcNow,
         });
         await _context.SaveChangesAsync();
+        _emails.Notify(PerformanceEmailKind.ReviewRequested, employeeCode, employeeCode,
+            [new PerformanceEmailItem(objective.Title, $"your rating {objective.ManagerRating}/5")], dto.Message.Trim());
 
-        return Ok(objective);
+        return Ok(await ToDtoAsync(objective.Id));
     }
+
+    // averageGap is null when no objective has both ratings yet (objectiveCount = 0)
+    public sealed record TeamRatingGapDto(double? AverageGap, int ObjectiveCount);
 }

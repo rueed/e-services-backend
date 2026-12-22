@@ -3,6 +3,7 @@ using PerformanceApi.Data;
 using PerformanceApi.Authorization;
 using PerformanceApi.Dtos;
 using PerformanceApi.Models;
+using PerformanceApi.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Authorization;
 namespace PerformanceApi.Controllers;
@@ -13,21 +14,27 @@ namespace PerformanceApi.Controllers;
 public class ObjectivesController : ControllerBase
 {
     private readonly AppDbContext _context;
+    private readonly PerformanceEmailNotifier _emails;
 
     private const int MinObjectives = 3;
 
-    public ObjectivesController(AppDbContext context)
+    public ObjectivesController(AppDbContext context, PerformanceEmailNotifier emails)
     {
         _context = context;
+        _emails = emails;
     }
+
+    private static IEnumerable<PerformanceEmailItem> Titles(IEnumerable<Objective> objectives) =>
+        objectives.Select(o => new PerformanceEmailItem(o.Title));
 
     [HttpPost]
     public async Task<IActionResult> Create(CreateObjectiveDto dto)
     {
-        var userId = GetUserIdFromContext();
+        var employeeCode = await GetMyEmployeeCodeAsync();
+        if (employeeCode == null) return Unauthorized();
 
         var alreadySubmitted = await _context.Objectives
-            .AnyAsync(o => o.UserId == userId && o.Status != ObjectiveStatus.Draft);
+            .AnyAsync(o => o.EmployeeCode == employeeCode && o.Status != ObjectiveStatus.Draft);
         if (alreadySubmitted)
             return BadRequest(new { title = "You already submitted your objectives, so you cannot add new ones" });
 
@@ -37,7 +44,7 @@ public class ObjectivesController : ControllerBase
             Description = dto.Description,
             StartDate = dto.StartDate,
             EndDate = dto.EndDate,
-            UserId = userId,
+            EmployeeCode = employeeCode,
             CreatedAt = DateTime.UtcNow,
             UpdatedAt = DateTime.UtcNow
         };
@@ -47,26 +54,26 @@ public class ObjectivesController : ControllerBase
         
         _context.HistoryEntries.Add(new HistoryEntry
         {
-            UserId = userId,
+            EmployeeCode = employeeCode,
             ObjectiveId = objective.Id,
             ObjectiveTitle = objective.Title,
             Action = HistoryAction.Created,
-            ActorUserId = userId,
+            ActorEmployeeCode = employeeCode,
             CreatedAt = DateTime.UtcNow,
         });
         await _context.SaveChangesAsync();
 
-
-        return Ok(objective);
+        return Ok(await ToDtoAsync(objective.Id));
     }
 
     [HttpPut("{id}")]
     public async Task<IActionResult> Update(int id, CreateObjectiveDto dto)
     {
-        var userId = GetUserIdFromContext();
+        var employeeCode = await GetMyEmployeeCodeAsync();
+        if (employeeCode == null) return Unauthorized();
 
         var objective = await _context.Objectives
-            .FirstOrDefaultAsync(o => o.Id == id && o.UserId == userId);
+            .FirstOrDefaultAsync(o => o.Id == id && o.EmployeeCode == employeeCode);
 
         if (objective == null)
             return NotFound();
@@ -82,14 +89,18 @@ public class ObjectivesController : ControllerBase
         objective.UpdatedAt = DateTime.UtcNow;
 
         await _context.SaveChangesAsync();
-        return Ok(objective);
+        return Ok(await ToDtoAsync(objective.Id));
     }
 
     [HttpGet("mine")]
     public async Task<IActionResult> GetMine()
     {
-        var userId = GetUserIdFromContext();
-        var objectives = await _context.Objectives.Where(o => o.UserId == userId).ToListAsync();
+        var employeeCode = await GetMyEmployeeCodeAsync();
+        if (employeeCode == null) return Unauthorized();
+        var objectives = await _context.Objectives
+            .Where(o => o.EmployeeCode == employeeCode)
+            .Select(ObjectiveDto.Projection)
+            .ToListAsync();
         return Ok(objectives);
     }
 
@@ -97,10 +108,11 @@ public class ObjectivesController : ControllerBase
     [Authorize(Policy = ServiceSubmissionRequirement.PerformancePolicy)]
     public async Task<IActionResult> SubmitDrafts(SubmitObjectivesDto dto)
     {
-        var userId = GetUserIdFromContext();
+        var employeeCode = await GetMyEmployeeCodeAsync();
+        if (employeeCode == null) return Unauthorized();
 
         var alreadySubmitted = await _context.Objectives
-            .AnyAsync(o => o.UserId == userId && o.Status != ObjectiveStatus.Draft);
+            .AnyAsync(o => o.EmployeeCode == employeeCode && o.Status != ObjectiveStatus.Draft);
         if (alreadySubmitted)
             return BadRequest(new { title = "You already submitted your objectives" });
 
@@ -109,7 +121,7 @@ public class ObjectivesController : ControllerBase
             return BadRequest(new { title = $"You need at least {MinObjectives} objectives to submit" });
 
         var chosen = await _context.Objectives
-            .Where(o => o.UserId == userId && ids.Contains(o.Id))
+            .Where(o => o.EmployeeCode == employeeCode && ids.Contains(o.Id))
             .ToListAsync();
 
         if (chosen.Count != ids.Count)
@@ -123,27 +135,33 @@ public class ObjectivesController : ControllerBase
 
             _context.HistoryEntries.Add(new HistoryEntry
             {
-                UserId = userId,
+                EmployeeCode = employeeCode,
                 ObjectiveId = objective.Id,
                 ObjectiveTitle = objective.Title,
                 Action = HistoryAction.Submitted,
-                ActorUserId = userId,
+                ActorEmployeeCode = employeeCode,
                 CreatedAt = DateTime.UtcNow,
             });
         }
 
         await _context.SaveChangesAsync();
-        return Ok(chosen);
+        // one email to the manager for the whole batch (sent in the background, never fails the request)
+        _emails.Notify(PerformanceEmailKind.ObjectivesSubmitted, employeeCode, employeeCode, Titles(chosen));
+        return Ok(await _context.Objectives
+            .Where(o => o.EmployeeCode == employeeCode && ids.Contains(o.Id))
+            .Select(ObjectiveDto.Projection)
+            .ToListAsync());
     }
 
     [HttpPost("resubmit-rejected")]
     [Authorize(Policy = ServiceSubmissionRequirement.PerformancePolicy)]
     public async Task<IActionResult> ResubmitRejected()
     {
-        var userId = GetUserIdFromContext();
+        var employeeCode = await GetMyEmployeeCodeAsync();
+        if (employeeCode == null) return Unauthorized();
 
         var rejected = await _context.Objectives
-            .Where(o => o.UserId == userId && o.Status == ObjectiveStatus.Rejected)
+            .Where(o => o.EmployeeCode == employeeCode && o.Status == ObjectiveStatus.Rejected)
             .ToListAsync();
 
         if (rejected.Count == 0)
@@ -157,16 +175,17 @@ public class ObjectivesController : ControllerBase
 
             _context.HistoryEntries.Add(new HistoryEntry
             {
-                UserId = userId,
+                EmployeeCode = employeeCode,
                 ObjectiveId = objective.Id,
                 ObjectiveTitle = objective.Title,
                 Action = HistoryAction.Submitted,
-                ActorUserId = userId,
+                ActorEmployeeCode = employeeCode,
                 CreatedAt = DateTime.UtcNow,
             });
         }
 
         await _context.SaveChangesAsync();
+        _emails.Notify(PerformanceEmailKind.ObjectivesResubmitted, employeeCode, employeeCode, Titles(rejected));
         return Ok();
     }
 
@@ -174,16 +193,13 @@ public class ObjectivesController : ControllerBase
     [Authorize(Policy = "Manager")]
     public async Task<IActionResult> GetTeam()
     {
-        var managerId = GetUserIdFromContext();
-
-        var managerCode = await _context.Users
-            .Where(u => u.Id == managerId)
-            .Select(u => u.EmployeeCode)
-            .FirstOrDefaultAsync();
+        var managerCode = await GetMyEmployeeCodeAsync();
+        if (managerCode == null) return Unauthorized();
 
         var list = await _context.Objectives
-            .Where(o => _context.Users.Any(u => u.Id == o.UserId && u.ManagerCode == managerCode && u.IsActive))
+            .Where(o => o.User!.ManagerCode == managerCode && o.User.IsActive)
             .OrderByDescending(o => o.CreatedAt)
+            .Select(ObjectiveDto.Projection)
             .ToListAsync();
 
         return Ok(list);
@@ -193,12 +209,13 @@ public class ObjectivesController : ControllerBase
     [Authorize(Policy = "Manager")]
     public async Task<IActionResult> ApproveTeamMember(int userId)
     {
-        var managerId = GetUserIdFromContext();
-        if (!await IsInMyTeam(userId, managerId))
+        var managerCode = await GetMyEmployeeCodeAsync();
+        var employeeCode = managerCode == null ? null : await TeamMemberCodeAsync(userId, managerCode);
+        if (managerCode == null || employeeCode == null)
             return NotFound(new { title = "This employee is not in your team" });
 
         var pending = await _context.Objectives
-            .Where(o => o.UserId == userId && o.Status == ObjectiveStatus.PendingApproval)
+            .Where(o => o.EmployeeCode == employeeCode && o.Status == ObjectiveStatus.PendingApproval)
             .ToListAsync();
 
         if (pending.Count == 0)
@@ -208,21 +225,22 @@ public class ObjectivesController : ControllerBase
         {
             objective.Status = ObjectiveStatus.Approved;
             objective.RejectionReason = null;
-            objective.ReviewedByUserId = managerId;
+            objective.ReviewedByEmployeeCode = managerCode;
             objective.UpdatedAt = DateTime.UtcNow;
 
             _context.HistoryEntries.Add(new HistoryEntry
             {
-                UserId = userId,
+                EmployeeCode = employeeCode,
                 ObjectiveId = objective.Id,
                 ObjectiveTitle = objective.Title,
                 Action = HistoryAction.Approved,
-                ActorUserId = managerId,
+                ActorEmployeeCode = managerCode,
                 CreatedAt = DateTime.UtcNow,
             });
         }
 
         await _context.SaveChangesAsync();
+        _emails.Notify(PerformanceEmailKind.ObjectivesApproved, employeeCode, managerCode, Titles(pending));
         return Ok();
     }
 
@@ -233,12 +251,13 @@ public class ObjectivesController : ControllerBase
         if (string.IsNullOrWhiteSpace(dto.Reason))
             return BadRequest(new { title = "Please write the reason for rejecting" });
 
-        var managerId = GetUserIdFromContext();
-        if (!await IsInMyTeam(userId, managerId))
+        var managerCode = await GetMyEmployeeCodeAsync();
+        var employeeCode = managerCode == null ? null : await TeamMemberCodeAsync(userId, managerCode);
+        if (managerCode == null || employeeCode == null)
             return NotFound(new { title = "This employee is not in your team" });
 
         var pending = await _context.Objectives
-            .Where(o => o.UserId == userId && o.Status == ObjectiveStatus.PendingApproval)
+            .Where(o => o.EmployeeCode == employeeCode && o.Status == ObjectiveStatus.PendingApproval)
             .ToListAsync();
 
         if (pending.Count == 0)
@@ -248,41 +267,48 @@ public class ObjectivesController : ControllerBase
         {
             objective.Status = ObjectiveStatus.Rejected;
             objective.RejectionReason = dto.Reason.Trim();
-            objective.ReviewedByUserId = managerId;
+            objective.ReviewedByEmployeeCode = managerCode;
             objective.UpdatedAt = DateTime.UtcNow;
 
             _context.HistoryEntries.Add(new HistoryEntry
             {
-                UserId = userId,
+                EmployeeCode = employeeCode,
                 ObjectiveId = objective.Id,
                 ObjectiveTitle = objective.Title,
                 Action = HistoryAction.Rejected,
-                ActorUserId = managerId,
+                ActorEmployeeCode = managerCode,
                 Note = dto.Reason.Trim(),
                 CreatedAt = DateTime.UtcNow,
             });
         }
 
         await _context.SaveChangesAsync();
+        _emails.Notify(PerformanceEmailKind.ObjectivesRejected, employeeCode, managerCode, Titles(pending), dto.Reason.Trim());
         return Ok();
     }
 
-    private async Task<bool> IsInMyTeam(int employeeId, int managerId)
-    {
-        var managerCode = await _context.Users
-            .Where(u => u.Id == managerId)
+    // The route still takes the employee's numeric id (that is what the frontend sends);
+    // it is turned into their EmployeeCode, which is what the tables store.
+    // Returns null when the employee is not an active member of this manager's team.
+    private Task<string?> TeamMemberCodeAsync(int employeeId, string managerCode) =>
+        _context.Users
+            .Where(u => u.Id == employeeId && u.ManagerCode == managerCode && u.IsActive)
             .Select(u => u.EmployeeCode)
             .FirstOrDefaultAsync();
 
-        if (managerCode == null) return false;
-
-        return await _context.Users.AnyAsync(u =>
-            u.Id == employeeId && u.ManagerCode == managerCode && u.IsActive);
-    }
-
-    private int GetUserIdFromContext()
+    // The signed-in user's EmployeeCode (the token carries their numeric id).
+    private Task<string?> GetMyEmployeeCodeAsync()
     {
-        var value = User.FindFirst("userId")?.Value;
-        return int.TryParse(value, out var id) ? id : 0;
+        var id = int.TryParse(User.FindFirst("userId")?.Value, out var value) ? value : 0;
+        return _context.Users
+            .Where(u => u.Id == id)
+            .Select(u => u.EmployeeCode)
+            .FirstOrDefaultAsync();
     }
+
+    private Task<ObjectiveDto> ToDtoAsync(int objectiveId) =>
+        _context.Objectives
+            .Where(o => o.Id == objectiveId)
+            .Select(ObjectiveDto.Projection)
+            .FirstAsync();
 }

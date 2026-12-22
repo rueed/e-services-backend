@@ -1,4 +1,4 @@
-using Microsoft.AspNetCore.Authentication.JwtBearer;
+﻿using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
@@ -47,6 +47,9 @@ builder.Services.AddSingleton<EmailService>();
 
 builder.Services.AddSingleton<OtpEmailQueue>();
 builder.Services.AddHostedService(services => services.GetRequiredService<OtpEmailQueue>());
+// Objective / evaluation hand-off emails, sent in the background (see PerformanceEmailNotifier)
+builder.Services.AddSingleton<PerformanceEmailNotifier>();
+builder.Services.AddHostedService(services => services.GetRequiredService<PerformanceEmailNotifier>());
 builder.Services.AddScoped<OtpService>();
 builder.Services.AddHttpClient<RecaptchaService>(client =>
 {

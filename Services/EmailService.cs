@@ -22,6 +22,31 @@ public class EmailService
 
     internal async Task SendOtpAsync(string receiverEmail, string otp, int? tokenId, CancellationToken stoppingToken)
     {
+        await DeliverAsync(receiverEmail, "E-Services - Password Verification Code", $"""
+            Welcome to E-Services!
+
+            Your password verification code is: {otp}
+
+            This code will expire in 5 minutes.
+
+            If you did not request this code,
+            please ignore this email.
+
+            E-Services Team
+            """, "Password setup", tokenId?.ToString(), stoppingToken);
+    }
+
+    // A plain-text notification email (Performance objectives / evaluations).
+    // Never throws for SMTP problems: returns false and logs instead, so the caller's
+    // action is never affected by email delivery.
+    public Task<EmailSendResult> SendAsync(string receiverEmail, string subject, string body, string purpose,
+        CancellationToken stoppingToken = default) =>
+        DeliverAsync(receiverEmail, subject, body, purpose, null, stoppingToken);
+
+    // Shared SMTP delivery. Logs never contain addresses or server responses.
+    private async Task<EmailSendResult> DeliverAsync(string receiverEmail, string subject, string body, string purpose,
+        string? recordId, CancellationToken stoppingToken)
+    {
         var smtpHost = _configuration["EmailSettings:SmtpHost"];
         var senderEmail = _configuration["EmailSettings:SenderEmail"];
         var appPassword = _configuration["EmailSettings:AppPassword"];
@@ -32,41 +57,22 @@ public class EmailService
             !int.TryParse(_configuration["EmailSettings:SmtpPort"], out int smtpPort) ||
             smtpPort is < 1 or > 65535)
         {
-            _logger.LogError("Password setup SMTP configuration is missing or invalid for record {TokenId}.", tokenId);
-            return;
+            _logger.LogError("{Purpose} SMTP configuration is missing or invalid for record {RecordId}.", purpose, recordId);
+            return EmailSendResult.Failure("SMTP configuration is missing or invalid (EmailSettings).");
         }
 
         if (!MailboxAddress.TryParse(senderEmail, out var sender) ||
             !MailboxAddress.TryParse(receiverEmail, out var recipient))
         {
-            _logger.LogError("Password setup SMTP envelope contains an invalid address for record {TokenId}.", tokenId);
-            return;
+            _logger.LogError("{Purpose} SMTP envelope contains an invalid address for record {RecordId}.", purpose, recordId);
+            return EmailSendResult.Failure("The sender or recipient address is not valid.");
         }
 
         var message = new MimeMessage();
-
-        message.From.Add(
-            new MailboxAddress("E-Services", sender.Address));
-
+        message.From.Add(new MailboxAddress("E-Services", sender.Address));
         message.To.Add(recipient);
-
-        message.Subject = "E-Services - Password Verification Code";
-
-        message.Body = new TextPart("plain")
-        {
-            Text = $"""
-                Welcome to E-Services!
-
-                Your password verification code is: {otp}
-
-                This code will expire in 5 minutes.
-
-                If you did not request this code,
-                please ignore this email.
-
-                E-Services Team
-                """
-        };
+        message.Subject = subject;
+        message.Body = new TextPart("plain") { Text = body };
 
         using var smtpClient = new SmtpClient();
 
@@ -84,13 +90,15 @@ public class EmailService
             await smtpClient.AuthenticateAsync(sender.Address, appPassword, cancellationToken);
             stage = "message submission";
             await smtpClient.SendAsync(message, cancellationToken);
-            _logger.LogInformation("SMTP accepted password setup OTP record {TokenId}.", tokenId);
+            _logger.LogInformation("SMTP accepted {Purpose} email for record {RecordId}.", purpose, recordId);
             stage = "disconnect after message acceptance";
             await smtpClient.DisconnectAsync(true, cancellationToken);
+            return EmailSendResult.Success;
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
-            _logger.LogDebug("Password setup SMTP was interrupted by shutdown for record {TokenId}.", tokenId);
+            _logger.LogDebug("{Purpose} SMTP was interrupted by shutdown for record {RecordId}.", purpose, recordId);
+            return EmailSendResult.Failure("Sending was interrupted because the server was shutting down.");
         }
         catch (Exception exception)
         {
@@ -98,8 +106,22 @@ public class EmailService
             var statusCode = (exception as SmtpCommandException)?.StatusCode;
             var socketCode = (exception.GetBaseException() as System.Net.Sockets.SocketException)?.SocketErrorCode;
             _logger.LogWarning(
-                "Password setup SMTP failed for record {TokenId} during {Stage}. Error type: {ErrorType}. SMTP status: {SmtpStatus}. Socket status: {SocketStatus}. Deadline exceeded: {DeadlineExceeded}.",
-                tokenId, stage, exception.GetType().Name, statusCode, socketCode, deadline.IsCancellationRequested);
+                "{Purpose} SMTP failed for record {RecordId} during {Stage}. Error type: {ErrorType}. SMTP status: {SmtpStatus}. Socket status: {SocketStatus}. Deadline exceeded: {DeadlineExceeded}.",
+                purpose, recordId, stage, exception.GetType().Name, statusCode, socketCode, deadline.IsCancellationRequested);
+            // the message was already accepted if only the disconnect failed
+            if (stage == "disconnect after message acceptance") return EmailSendResult.Success;
+            // safe summary only: no addresses or raw server responses
+            return EmailSendResult.Failure(
+                $"SMTP failed during {stage}: {exception.GetType().Name}" +
+                (statusCode != null ? $", SMTP status {statusCode}" : "") +
+                (socketCode != null ? $", socket {socketCode}" : "") +
+                (deadline.IsCancellationRequested ? ", timed out" : "") + ".");
         }
     }
+}
+
+public sealed record EmailSendResult(bool Sent, string? Error)
+{
+    public static readonly EmailSendResult Success = new(true, null);
+    public static EmailSendResult Failure(string error) => new(false, error);
 }

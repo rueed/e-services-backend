@@ -1,4 +1,4 @@
-using Microsoft.AspNetCore.Identity;
+﻿using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using PerformanceApi.Models;
 using TimeSheetSystem.Models;
@@ -392,50 +392,6 @@ public static class DbSeeder
         deleted.DeletedAt = DateTime.UtcNow.AddDays(-30);
         db.SaveChanges();
 
-        // ---------------------------------------------------------------- period evaluations
-        // Score is 0 to 100, at most one per employee and period. quartersAgo 1 = last quarter.
-        var today = DateTime.UtcNow.Date;
-        var thisQuarter = new DateTime(today.Year, (today.Month - 1) / 3 * 3 + 1, 1, 0, 0, 0, DateTimeKind.Utc);
-
-        void Eval(User manager, User employee, int quartersAgo, decimal score, string comment)
-        {
-            var start = thisQuarter.AddMonths(-3 * quartersAgo);
-            db.Evaluations.Add(new Evaluation
-            {
-                UserId = employee.Id,
-                ManagerId = manager.Id,
-                Period = $"{start.Year} Q{(start.Month - 1) / 3 + 1}",
-                Score = score,
-                Comment = comment,
-                CreatedAt = start.AddMonths(3).AddDays(-2).AddHours(9), // just before the quarter ends
-            });
-        }
-
-        // several periods: going up, going down and steady
-        Eval(eng, noor, 3, 79.5m, "Good start with the team.");
-        Eval(eng, noor, 2, 88, "Strong delivery and good communication.");
-        Eval(eng, noor, 1, 92, "Excellent quarter.");
-        Eval(mkt, basel, 3, 70, "Reliable, but needs to plan further ahead.");
-        Eval(mkt, basel, 2, 61.25m, "Several reports were late.");
-        Eval(mkt, basel, 1, 48, "Most targets were missed. We agreed on a plan for next quarter.");
-        Eval(eng, fadi, 2, 80, "Good progress on the app.");
-        Eval(eng, fadi, 1, 80, "Same solid level.");
-
-        // one period
-        Eval(eng, maya, 1, 81, "Solid, needs to plan time better.");
-        Eval(eng, omar, 1, 74, "Good start, needs more initiative.");
-        Eval(eng, rana, 1, 100, "Every target reached.");
-        Eval(eng, inactive, 2, 68, "Handed over the work well.");
-        Eval(mkt, khaled, 1, 85, "Creative and reliable.");
-        Eval(mkt, huda, 1, 90, "Great ownership of the brand work.");
-        Eval(mkt, yazan, 1, 77.75m, ""); // no comment
-        Eval(sales, hadi, 1, 55, "Below target, but improving every month.");
-        Eval(ceo, admin, 1, 87, "Good work on the hiring process.");
-        Eval(ceo, eng, 1, 90, "Excellent team leadership.");
-        Eval(ceo, mkt, 1, 83, "Good growth in a tough quarter.");
-        Eval(ceo, sales, 1, 86.5m, "The new pipeline reviews work well.");
-        db.SaveChanges();
-
         // ---------------------------------------------------------------- projects and tasks
         // Same order as the app: the Project Manager creates projects and assigns them to managers, each
         // manager adds tasks to their project and assigns them to their team. A task is what lets an
@@ -664,7 +620,7 @@ public static class DbSeeder
             var created = _now.AddDays(-daysAgo);
             _objectives = goals.Select(g => new Objective
             {
-                UserId = employee.Id,
+                EmployeeCode = employee.EmployeeCode,
                 Title = g.Title,
                 Description = g.Description,
                 StartDate = _now.Date.AddDays(g.Start),
@@ -747,7 +703,7 @@ public static class DbSeeder
             {
                 o.Status = status;
                 o.RejectionReason = reason;
-                if (actor == _manager) o.ReviewedByUserId = _manager.Id;
+                if (actor == _manager) o.ReviewedByEmployeeCode = _manager.EmployeeCode;
                 o.UpdatedAt = _now.AddDays(-daysAgo);
             }
             return Log(action, actor, daysAgo, _ => reason);
@@ -769,11 +725,11 @@ public static class DbSeeder
         {
             _db.HistoryEntries.AddRange(_objectives.Select((o, i) => new HistoryEntry
             {
-                UserId = _employee.Id,
+                EmployeeCode = _employee.EmployeeCode,
                 ObjectiveId = o.Id,
                 ObjectiveTitle = o.Title,
                 Action = action,
-                ActorUserId = actor.Id,
+                ActorEmployeeCode = actor.EmployeeCode,
                 Note = note?.Invoke(i),
                 CreatedAt = _now.AddDays(-daysAgo),
             }));

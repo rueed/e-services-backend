@@ -6,5 +6,14 @@
     "Key": "REPLACE-WITH-YOUR-OWN-SECRET-KEY-AT-LEAST-32-CHARS",
     "Issuer": "PerformanceApi",
     "Audience": "PerformanceApiClient"
+  },
+  "EmailSettings": {
+    "SmtpHost": "smtp.gmail.com",
+    "SmtpPort": 465,
+    "SenderEmail": "REPLACE-WITH-THE-SENDER-ADDRESS",
+    "AppPassword": "REPLACE-WITH-THE-SMTP-APP-PASSWORD"
+  },
+  "PerformanceEmails": {
+    "AppUrl": "https://localhost:5173"
   }
 }

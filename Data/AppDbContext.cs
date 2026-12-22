@@ -1,4 +1,4 @@
-using Microsoft.EntityFrameworkCore;
+﻿using Microsoft.EntityFrameworkCore;
 using PerformanceApi.Models;
 using TimeSheetSystem.Models;
 
@@ -18,6 +18,7 @@ public class AppDbContext : DbContext
     public DbSet<BrowserGroupSession> BrowserGroupSessions => Set<BrowserGroupSession>();
 
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
+    public DbSet<EmailLog> EmailLogs => Set<EmailLog>();
 
     private void CheckAppendOnlyLogs()
     {
@@ -25,6 +26,8 @@ public class AppDbContext : DbContext
             throw new InvalidOperationException("Audit logs are append-only.");
         if (ChangeTracker.Entries<ActivityLog>().Any(e => e.State is EntityState.Modified or EntityState.Deleted))
             throw new InvalidOperationException("Activity logs are append-only.");
+        if (ChangeTracker.Entries<EmailLog>().Any(e => e.State is EntityState.Modified or EntityState.Deleted))
+            throw new InvalidOperationException("Email logs are append-only.");
     }
 
     public override int SaveChanges(bool acceptAllChangesOnSuccess)
@@ -39,9 +42,8 @@ public class AppDbContext : DbContext
         return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
     }
 
-    // Ruaa: Objectives and Evaluations
+    // Ruaa: Objectives (with their ratings) and their history
     public DbSet<Objective> Objectives { get; set; }
-    public DbSet<Evaluation> Evaluations { get; set; }
     public DbSet<HistoryEntry> HistoryEntries { get; set; }
 
     // Jana: Users, Departments, Roles, Permissions
@@ -77,6 +79,22 @@ public class AppDbContext : DbContext
             log.HasIndex(x => new { x.EntityType, x.OccurredAt, x.Id });
             log.HasIndex(x => new { x.PerformedByUserId, x.OccurredAt, x.Id });
             log.HasIndex(x => new { x.EntityType, x.EntityId, x.OccurredAt, x.Id });
+        });
+
+        modelBuilder.Entity<EmailLog>(log =>
+        {
+            log.Property(x => x.RecipientEmployeeCode).HasMaxLength(50);
+            log.Property(x => x.RecipientEmail).IsRequired().HasMaxLength(200);
+            log.Property(x => x.Subject).IsRequired().HasMaxLength(300);
+            log.Property(x => x.RelatedAction).IsRequired().HasMaxLength(50);
+            log.Property(x => x.Status).HasConversion<string>().HasMaxLength(10);
+            log.Property(x => x.ErrorMessage).HasMaxLength(500);
+            log.Property(x => x.SentAt).HasConversion(v => v, v => DateTime.SpecifyKind(v, DateTimeKind.Utc));
+            log.ToTable(table => table.HasCheckConstraint("CK_EmailLogs_Status", "[Status] IN ('Sent', 'Failed')"));
+            log.HasIndex(x => new { x.SentAt, x.Id });
+            log.HasOne(x => x.Recipient).WithMany()
+               .HasForeignKey(x => x.RecipientEmployeeCode).HasPrincipalKey(u => u.EmployeeCode)
+               .OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<RevokedSession>(session =>
@@ -233,10 +251,32 @@ modelBuilder.Entity<OvertimeRequest>()
 
 //=====================
 //=====================
-        // Ruaa: Score has up to 5 digits, 2 after the decimal point (e.g. 100.00)
-        modelBuilder.Entity<Evaluation>()
-            .Property(e => e.Score)
-            .HasPrecision(5, 2);
+        // Ruaa: people are referenced by Users.EmployeeCode, like UsersRole and ServicesPermission.
+        // Restrict: a user with performance records cannot be hard-deleted (and SQL Server
+        // would refuse several cascade paths into one table anyway).
+        modelBuilder.Entity<Objective>(entity =>
+        {
+            entity.Property(o => o.EmployeeCode).IsRequired().HasMaxLength(50);
+            entity.Property(o => o.ReviewedByEmployeeCode).HasMaxLength(50);
+            entity.HasOne(o => o.User).WithMany()
+                  .HasForeignKey(o => o.EmployeeCode).HasPrincipalKey(u => u.EmployeeCode)
+                  .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(o => o.ReviewedBy).WithMany()
+                  .HasForeignKey(o => o.ReviewedByEmployeeCode).HasPrincipalKey(u => u.EmployeeCode)
+                  .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<HistoryEntry>(entity =>
+        {
+            entity.Property(h => h.EmployeeCode).IsRequired().HasMaxLength(50);
+            entity.Property(h => h.ActorEmployeeCode).IsRequired().HasMaxLength(50);
+            entity.HasOne(h => h.User).WithMany()
+                  .HasForeignKey(h => h.EmployeeCode).HasPrincipalKey(u => u.EmployeeCode)
+                  .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(h => h.Actor).WithMany()
+                  .HasForeignKey(h => h.ActorEmployeeCode).HasPrincipalKey(u => u.EmployeeCode)
+                  .OnDelete(DeleteBehavior.Restrict);
+        });
 
         modelBuilder.Entity<Department>(entity =>
         {

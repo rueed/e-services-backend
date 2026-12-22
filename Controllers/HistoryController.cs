@@ -37,46 +37,53 @@ public class HistoryController : ControllerBase
     [HttpGet("mine")]
     public async Task<IActionResult> GetMine()
     {
-        var userId = GetUserIdFromContext();
-        return Ok(await LoadHistory(userId));
+        var employeeCode = await GetEmployeeCodeAsync(GetUserIdFromContext());
+        if (employeeCode == null) return Unauthorized();
+        return Ok(await LoadHistory(employeeCode));
     }
 
-    // A manager viewing a team member's history, or HR viewing anyone's
+    // A manager viewing a team member's history, or HR viewing anyone's.
+    // The route keeps the numeric user id (what the frontend sends); the history
+    // table itself is keyed by EmployeeCode.
     [HttpGet("user/{userId:int}")]
     public async Task<IActionResult> GetForUser(int userId)
     {
         var requesterId = GetUserIdFromContext();
 
-        if (requesterId == userId)
-            return Ok(await LoadHistory(userId));
+        var employee = await _context.Users
+            .Where(u => u.Id == userId)
+            .Select(u => new { u.EmployeeCode, u.ManagerCode })
+            .FirstOrDefaultAsync();
 
-        // HR = an account with the Admin role (same convention as HrController)
-        var isHr = User.IsInRole("Admin");
-
-        if (!isHr)
+        if (requesterId != userId)
         {
-            var managerCode = await GetEmployeeCodeAsync(requesterId);
-            var isMyTeamMember = await _context.Users
-                .AnyAsync(u => u.Id == userId && u.ManagerCode == managerCode);
+            // HR = an account with the Admin role (same convention as HrController)
+            var isHr = User.IsInRole("Admin");
 
-            if (!isMyTeamMember)
-                return Forbid();
+            if (!isHr)
+            {
+                var managerCode = await GetEmployeeCodeAsync(requesterId);
+                if (employee == null || managerCode == null || employee.ManagerCode != managerCode)
+                    return Forbid();
+            }
         }
 
-        return Ok(await LoadHistory(userId));
+        // an id that matches nobody simply has no history (same answer as before)
+        if (employee == null) return Ok(new List<HistoryEntryDto>());
+        return Ok(await LoadHistory(employee.EmployeeCode));
     }
 
-    private async Task<List<HistoryEntryDto>> LoadHistory(int userId)
+    private async Task<List<HistoryEntryDto>> LoadHistory(string employeeCode)
     {
         var entries = await _context.HistoryEntries
-            .Where(h => h.UserId == userId)
+            .Where(h => h.EmployeeCode == employeeCode)
             .OrderByDescending(h => h.CreatedAt)
+            .Select(h => new
+            {
+                h.Id, h.CreatedAt, h.Action, h.ObjectiveTitle, h.Note, h.ActorEmployeeCode,
+                ActorName = h.Actor!.FullName,
+            })
             .ToListAsync();
-
-        var actorIds = entries.Select(e => e.ActorUserId).Distinct().ToList();
-        var actorNames = await _context.Users
-            .Where(u => actorIds.Contains(u.Id))
-            .ToDictionaryAsync(u => u.Id, u => u.FullName);
 
         return entries.Select(e => new HistoryEntryDto
         {
@@ -85,8 +92,8 @@ public class HistoryController : ControllerBase
             CreatedAt = DateTime.SpecifyKind(e.CreatedAt, DateTimeKind.Utc),
             Action = e.Action.ToString(),
             ObjectiveTitle = e.ObjectiveTitle,
-            ActorName = actorNames.TryGetValue(e.ActorUserId, out var name) ? name : "Unknown",
-            ActorIsSelf = e.ActorUserId == userId,
+            ActorName = string.IsNullOrEmpty(e.ActorName) ? "Unknown" : e.ActorName,
+            ActorIsSelf = e.ActorEmployeeCode == employeeCode,
             Note = e.Note,
         }).ToList();
     }

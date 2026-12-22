@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using PerformanceApi.Authorization;
 using PerformanceApi.Data;
+using PerformanceApi.Dtos;
 using PerformanceApi.Services;
 
 namespace PerformanceApi.Controllers;
@@ -63,9 +64,9 @@ public class HrController : ControllerBase
         var adminCodes = await GetAdminCodesAsync();
 
         var list = await _context.Objectives
-            .Where(o => _context.Users.Any(u =>
-                u.Id == o.UserId && u.IsActive && !adminCodes.Contains(u.EmployeeCode)))
+            .Where(o => o.User!.IsActive && !adminCodes.Contains(o.EmployeeCode))
             .OrderByDescending(o => o.CreatedAt)
+            .Select(ObjectiveDto.Projection)
             .ToListAsync();
 
         return Ok(list);

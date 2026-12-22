@@ -280,38 +280,55 @@ namespace PerformanceApi.Migrations
                     b.ToTable("Departments");
                 });
 
-            modelBuilder.Entity("PerformanceApi.Models.Evaluation", b =>
+            modelBuilder.Entity("PerformanceApi.Models.EmailLog", b =>
                 {
-                    b.Property<int>("Id")
+                    b.Property<long>("Id")
                         .ValueGeneratedOnAdd()
-                        .HasColumnType("int");
+                        .HasColumnType("bigint");
 
-                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
 
-                    b.Property<string>("Comment")
+                    b.Property<string>("ErrorMessage")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<string>("RecipientEmail")
                         .IsRequired()
-                        .HasColumnType("nvarchar(max)");
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
 
-                    b.Property<DateTime>("CreatedAt")
+                    b.Property<string>("RecipientEmployeeCode")
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<string>("RelatedAction")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<DateTime>("SentAt")
                         .HasColumnType("datetime2");
 
-                    b.Property<int>("ManagerId")
-                        .HasColumnType("int");
-
-                    b.Property<string>("Period")
+                    b.Property<string>("Status")
                         .IsRequired()
-                        .HasColumnType("nvarchar(max)");
+                        .HasMaxLength(10)
+                        .HasColumnType("nvarchar(10)");
 
-                    b.Property<decimal>("Score")
-                        .HasPrecision(5, 2)
-                        .HasColumnType("decimal(5,2)");
-
-                    b.Property<int>("UserId")
-                        .HasColumnType("int");
+                    b.Property<string>("Subject")
+                        .IsRequired()
+                        .HasMaxLength(300)
+                        .HasColumnType("nvarchar(300)");
 
                     b.HasKey("Id");
 
-                    b.ToTable("Evaluations");
+                    b.HasIndex("RecipientEmployeeCode");
+
+                    b.HasIndex("SentAt", "Id");
+
+                    b.ToTable("EmailLogs", t =>
+                        {
+                            t.HasCheckConstraint("CK_EmailLogs_Status", "[Status] IN ('Sent', 'Failed')");
+                        });
                 });
 
             modelBuilder.Entity("PerformanceApi.Models.HistoryEntry", b =>
@@ -325,11 +342,18 @@ namespace PerformanceApi.Migrations
                     b.Property<int>("Action")
                         .HasColumnType("int");
 
-                    b.Property<int>("ActorUserId")
-                        .HasColumnType("int");
+                    b.Property<string>("ActorEmployeeCode")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
 
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime2");
+
+                    b.Property<string>("EmployeeCode")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
 
                     b.Property<string>("Note")
                         .HasColumnType("nvarchar(max)");
@@ -340,10 +364,11 @@ namespace PerformanceApi.Migrations
                     b.Property<string>("ObjectiveTitle")
                         .HasColumnType("nvarchar(max)");
 
-                    b.Property<int>("UserId")
-                        .HasColumnType("int");
-
                     b.HasKey("Id");
+
+                    b.HasIndex("ActorEmployeeCode");
+
+                    b.HasIndex("EmployeeCode");
 
                     b.ToTable("HistoryEntries");
                 });
@@ -362,6 +387,11 @@ namespace PerformanceApi.Migrations
                     b.Property<string>("Description")
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("EmployeeCode")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
 
                     b.Property<string>("EmployeeReviewMessage")
                         .HasColumnType("nvarchar(max)");
@@ -387,8 +417,9 @@ namespace PerformanceApi.Migrations
                     b.Property<string>("RejectionReason")
                         .HasColumnType("nvarchar(max)");
 
-                    b.Property<int?>("ReviewedByUserId")
-                        .HasColumnType("int");
+                    b.Property<string>("ReviewedByEmployeeCode")
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
 
                     b.Property<int?>("SelfRating")
                         .HasColumnType("int");
@@ -406,10 +437,11 @@ namespace PerformanceApi.Migrations
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("datetime2");
 
-                    b.Property<int>("UserId")
-                        .HasColumnType("int");
-
                     b.HasKey("Id");
+
+                    b.HasIndex("EmployeeCode");
+
+                    b.HasIndex("ReviewedByEmployeeCode");
 
                     b.ToTable("Objectives");
                 });
@@ -992,6 +1024,58 @@ namespace PerformanceApi.Migrations
                         .HasForeignKey("UserId")
                         .OnDelete(DeleteBehavior.NoAction)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("PerformanceApi.Models.EmailLog", b =>
+                {
+                    b.HasOne("PerformanceApi.Models.User", "Recipient")
+                        .WithMany()
+                        .HasForeignKey("RecipientEmployeeCode")
+                        .HasPrincipalKey("EmployeeCode")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("Recipient");
+                });
+
+            modelBuilder.Entity("PerformanceApi.Models.HistoryEntry", b =>
+                {
+                    b.HasOne("PerformanceApi.Models.User", "Actor")
+                        .WithMany()
+                        .HasForeignKey("ActorEmployeeCode")
+                        .HasPrincipalKey("EmployeeCode")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PerformanceApi.Models.User", "User")
+                        .WithMany()
+                        .HasForeignKey("EmployeeCode")
+                        .HasPrincipalKey("EmployeeCode")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Actor");
+
+                    b.Navigation("User");
+                });
+
+            modelBuilder.Entity("PerformanceApi.Models.Objective", b =>
+                {
+                    b.HasOne("PerformanceApi.Models.User", "User")
+                        .WithMany()
+                        .HasForeignKey("EmployeeCode")
+                        .HasPrincipalKey("EmployeeCode")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PerformanceApi.Models.User", "ReviewedBy")
+                        .WithMany()
+                        .HasForeignKey("ReviewedByEmployeeCode")
+                        .HasPrincipalKey("EmployeeCode")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("ReviewedBy");
+
+                    b.Navigation("User");
                 });
 
             modelBuilder.Entity("PerformanceApi.Models.OvertimeHistoryEvent", b =>

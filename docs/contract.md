@@ -16,7 +16,7 @@ Admins manage employees, departments, administrators and services, see everyone'
 | Part | Owner |
 |---|---|
 | Users, Departments, Roles, Login, Password setup, Services and permissions, Activity log | Jana |
-| Objectives, Evaluations, History | Ruaa |
+| Objectives (and their ratings), History | Ruaa |
 | Timesheet, Tasks, Projects | Sereen |
 
 ## 2. Stack and Repos
@@ -36,7 +36,8 @@ Backend settings go in `appsettings.Development.json` (git-ignored):
 | `ConnectionStrings:DefaultConnection` | database |
 | `Jwt:Key`, `Jwt:Issuer`, `Jwt:Audience` | tokens |
 | `Otp:SecretKey` | hashing OTP codes, at least 32 characters |
-| `EmailSettings:SmtpHost`, `SmtpPort`, `SenderEmail`, `AppPassword` | sending OTP emails |
+| `EmailSettings:SmtpHost`, `SmtpPort`, `SenderEmail`, `AppPassword` | sending OTP emails and the Performance hand-off emails |
+| `PerformanceEmails:Enabled` (default true), `BatchWindowSeconds` (default 5), `AppUrl` (link in the email, optional) | objective / evaluation emails between an employee and their manager, one per batch, sent in the background |
 | `Recaptcha:SecretKey` | password setup |
 | `Development:SkipDatabaseSeeding` | optional, `true` turns off demo data |
 
@@ -169,13 +170,13 @@ Seeded in Development when the `Users` table is empty. Password for all: `Demo@1
 | Field | Type | Notes |
 |---|---|---|
 | Id | int | PK |
-| UserId | int | the owner |
+| EmployeeCode | string(50) | the owner, FK to Users.EmployeeCode (Restrict) |
 | Title, Description | string | |
 | StartDate, EndDate | datetime | |
 | Progress | int | not used by any endpoint |
 | Status | enum ObjectiveStatus | section 7 |
 | RejectionReason | string? | cleared on resubmit and approve |
-| ReviewedByUserId | int? | manager who approved or rejected |
+| ReviewedByEmployeeCode | string(50)? | manager who approved or rejected, FK to Users.EmployeeCode (Restrict) |
 | SelfRating | int? | 1 to 5 |
 | ManagerRating | int? | 1 to 5 |
 | ManagerAccepted | bool? | true if the manager accepted the self rating |
@@ -184,14 +185,15 @@ Seeded in Development when the `Users` table is empty. Password for all: `Demo@1
 | EvaluationStatus | enum EvaluationStatus | section 7 |
 | CreatedAt, UpdatedAt | datetime (UTC) | |
 
-### Evaluation
-A manager's overall score for an employee, separate from the per-objective rating loop.
-`Id`, `UserId`, `ManagerId`, `Period` (free text, for example `2026-Q4`), `Score` (decimal, 0 to 100), `Comment`, `CreatedAt`.
-
 ### HistoryEntry
-`Id`, `UserId` (objective owner), `ObjectiveId`, `ObjectiveTitle` (snapshot), `Action`, `ActorUserId`, `Note`, `CreatedAt`.
+`Id`, `EmployeeCode` (objective owner), `ObjectiveId`, `ObjectiveTitle` (snapshot), `Action`, `ActorEmployeeCode`, `Note`, `CreatedAt`.
+
+Objective and HistoryEntry link people by `Users.EmployeeCode` (like UsersRole and ServicesPermission): every one of these columns is a foreign key to it with `DeleteBehavior.Restrict`. API responses for objectives still include the numeric `userId` (and `reviewedByUserId`) next to the codes, read through the relationship, because the frontend matches them to employees by id.
 
 `HistoryAction`: `Created`, `Submitted`, `Approved`, `Rejected`, `SelfRated`, `ManagerApproved`, `ManagerReEvaluated`, `EmployeeSignedOff`, `EmployeeRequestedReview`.
+
+### EmailLog
+Append-only, one row per Performance email attempt. `Id`, `RecipientEmployeeCode` (FK to Users.EmployeeCode, null when there was no recipient), `RecipientEmail` (snapshot), `Subject`, `RelatedAction` (e.g. `ObjectivesSubmitted`), `Status` (`Sent` or `Failed`), `ErrorMessage` (why it failed, never addresses or raw server responses), `SentAt` (UTC).
 
 ### ActivityLog
 Append-only. `Id`, `UserId`, `EmployeeCode`, `EmployeeName`, `SessionId`, `ActivityType`, `ServiceName`, `OccurredAt`, `Result`, `Details`, `AttemptedIdentifierMasked`.
@@ -305,10 +307,8 @@ There is no delete endpoint.
 ### Evaluations
 | Method | Route | Access | Purpose |
 |---|---|---|---|
-| GET | `/evaluations/mine` | logged in | my overall evaluations |
-| GET | `/evaluations/team` | Manager | evaluations I wrote |
-| GET | `/evaluations/team-members` | Manager | `[{ id, fullName }]` |
-| POST | `/evaluations` | Manager | `{ userId, period, score, comment }` |
+| GET | `/evaluations/team-members` | Manager | `[{ id, fullName, email }]` |
+| GET | `/evaluations/team-rating-gap` | Manager | `{ averageGap, objectiveCount }`: average of \|self rating - manager rating\| over my active team's objectives that have both (`averageGap` is null when `objectiveCount` is 0) |
 | GET | `/evaluations/objectives/pending-evaluation` | logged in | my approved objectives with no self rating: `{ count, items }` |
 | PUT | `/evaluations/objectives/{id}/self` | owner | `{ rating }` |
 | PUT | `/evaluations/objectives/{id}/review` | Manager | no `rating` accepts the self rating; `{ rating, comment }` changes it |
@@ -353,6 +353,7 @@ Selected employee counts include only active, non-deleted employees with an allo
 | PUT | `/admin/service-permissions/{employeeCode}` | Admin | idempotently save one selection: `{ service, isAllowed }`; response includes service ID, restriction, selected count, selection and effective access |
 | GET | `/admin/audit-logs` | Admin | Filter and page administrative changes |
 | GET | `/admin/audit-logs/{id}` | Admin | Read one historical change |
+| GET | `/email-logs` | Admin | Last 100 Performance email attempts, newest first (read-only) |
 | GET | `/admin/activity-logs` | Admin | paged log |
 | GET | `/admin/activity-logs/export` | Admin | CSV, same filters |
 
@@ -398,7 +399,6 @@ The `projectmanager/*` actions (create, delete and assign projects) are marked `
 | Create and submit my own objectives and timesheet | yes | yes | yes |
 | See team objectives and history | no | own team | all |
 | Approve or reject objectives, rate objectives | no | own team | no |
-| Write overall evaluations | no | own team | no |
 | Create and assign tasks, review timesheets | no | own team | no |
 | Manage users, departments, admins and services | no | no | yes |
 | Read the activity log | no | no | yes |
@@ -426,7 +426,7 @@ Submitting also depends on the service gates in section 4.
 | plain string | login, users, departments, some password setup and permission errors |
 | ProblemDetails with `errors` | automatic DTO validation |
 
-- Never return `PasswordHash`. New endpoints should return DTOs. Objectives, evaluations and departments still return entities.
+- Never return `PasswordHash`. New endpoints should return DTOs. Departments still return entities.
 - Each developer runs a local database. Share schema changes only through EF migrations.
 
 ## 12. Known Gaps
@@ -434,12 +434,11 @@ Submitting also depends on the service gates in section 4.
 Places where the code does less than expected. Decide on each one, then update this file.
 
 1. `EndDate` after `StartDate` and a non-empty `Title` are not validated for objectives.
-2. Nothing prevents two evaluations for the same employee and period, and evaluations cannot be edited.
-3. An employee can send a new self rating at any time while the objective is `Approved`, even after `Resolved`. This reopens the review.
-4. Objectives cannot be deleted, and drafts left out of the one-time submission can never be submitted.
-5. `Progress`, `InProgress` and `Completed` are unused.
-6. Reviewing a timesheet week that does not exist or is not `Submitted` returns 500 instead of 400.
-7. Projects cannot be managed through the API (section 9).
+2. An employee can send a new self rating at any time while the objective is `Approved`, even after `Resolved`. This reopens the review.
+3. Objectives cannot be deleted, and drafts left out of the one-time submission can never be submitted.
+4. `Progress`, `InProgress` and `Completed` are unused.
+5. Reviewing a timesheet week that does not exist or is not `Submitted` returns 500 instead of 400.
+6. Projects cannot be managed through the API (section 9).
 
 ## 13. Decisions and Open Questions
 
@@ -450,7 +449,6 @@ How the code currently answers the original questions:
 | Can HR approve or reject objectives? | No, only the employee's manager |
 | Is there self-registration? | No, an Admin creates the account and the employee sets a password by OTP |
 | Can a rejected objective be reopened? | Yes, by editing and resubmitting |
-| Is evaluation quarterly, monthly or free? | Free text period |
 
 Still open:
 
