@@ -57,6 +57,7 @@ builder.Services.AddScoped<TimeSheetService>();
 builder.Services.AddScoped<OvertimeService>();
 builder.Services.AddScoped<ManagerOvertimeService>();
 builder.Services.AddScoped<ProjectManagerOvertimeService>();
+builder.Services.AddScoped<OvertimePeriodService>();
 
 builder.Services.AddScoped<IEmployeeDirectory, EmployeeDirectory>();
 
@@ -128,6 +129,13 @@ builder.Services.AddOpenApi();
 builder.Services.AddSwaggerGen();
 
 var app = builder.Build();   // هون بنبني الابلكيشن من البيلدر
+
+if (app.Environment.IsDevelopment() && args.Contains("--seed-overtime-periods"))
+{
+    using var scope = app.Services.CreateScope();
+    await DbSeeder.SeedExistingOvertimeAsync(scope.ServiceProvider.GetRequiredService<AppDbContext>());
+    return;
+}
 
 if (app.Environment.IsDevelopment() && !builder.Configuration.GetValue<bool>("Development:SkipDatabaseSeeding"))
 {

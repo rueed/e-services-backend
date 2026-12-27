@@ -9,10 +9,12 @@ namespace PerformanceApi.Services;
 public class ProjectManagerOvertimeService
 {
     private readonly AppDbContext _db;
+    private readonly OvertimePeriodService _periodService;
 
-    public ProjectManagerOvertimeService(AppDbContext db)
+    public ProjectManagerOvertimeService(AppDbContext db, OvertimePeriodService periodService)
     {
         _db = db;
+        _periodService = periodService;
     }
 
     private IQueryable<OvertimeRequest> OwnedProjectRequests(int projectManagerId, bool forReview = false)
@@ -111,6 +113,7 @@ public class ProjectManagerOvertimeService
 
         await using var transaction = await _db.Database.BeginTransactionAsync(
             System.Data.IsolationLevel.Serializable);
+        await OvertimePeriodService.LockAsync(_db);
         var ids = decisionsById.Keys.ToArray();
         var requests = await OwnedProjectRequests(projectManagerId, forReview: true)
             .Where(request => ids.Contains(request.Id))
@@ -127,6 +130,10 @@ public class ProjectManagerOvertimeService
                 request.ReviewedAt != decisionsById[request.Id].ExpectedReviewedAt)
                 throw new BusinessException("A selected request has changed. Refresh the requests and try again.");
         }
+
+        // Final approval moves the existing reservation to Used without consuming it again.
+        await _periodService.ValidateApprovalsAsync(
+            requests.Where(request => decisionsById[request.Id].Action == "Approve").ToList(), []);
 
         var reviewedAt = DateTime.UtcNow;
         foreach (var request in requests)

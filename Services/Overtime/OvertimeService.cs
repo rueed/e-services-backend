@@ -12,15 +12,18 @@ public class OvertimeService
     private readonly AppDbContext _db;
     private readonly ManagerOvertimeService _managerService;
     private readonly ProjectManagerOvertimeService _projectManagerService;
+    private readonly OvertimePeriodService _periodService;
 
     public OvertimeService(
         AppDbContext db,
         ManagerOvertimeService managerService,
-        ProjectManagerOvertimeService projectManagerService)
+        ProjectManagerOvertimeService projectManagerService,
+        OvertimePeriodService periodService)
     {
         _db = db;
         _managerService = managerService;
         _projectManagerService = projectManagerService;
+        _periodService = periodService;
     }
 
     public async Task<OvertimeNotificationCountsDto> GetNotificationCountsAsync(
@@ -192,6 +195,7 @@ public class OvertimeService
     {
         ValidateOvertimeRequest(request);
         await using var transaction = await _db.Database.BeginTransactionAsync();
+        await OvertimePeriodService.LockAsync(_db);
         // Prevent concurrent submissions from creating overlapping requests.
         await LockEmployeeAsync(employeeId);
 
@@ -225,6 +229,7 @@ public class OvertimeService
 
         // Save the request and its first history event together.
         _db.OvertimeRequests.Add(overtimeRequest);
+        await _periodService.AssignEntriesAsync(overtimeRequest, request.StartDateTime, request.EndDateTime);
         _db.OvertimeHistoryEvents.Add(new OvertimeHistoryEvent(
             overtimeRequest, OvertimeHistoryAction.Submitted, employeeId, "Employee",
             overtimeRequest.Status, null, null, overtimeRequest.SubmittedAt));
@@ -246,6 +251,7 @@ public class OvertimeService
         int employeeId, int requestId, ResubmitOvertimeRequestDto changes)
     {
         await using var transaction = await _db.Database.BeginTransactionAsync();
+        await OvertimePeriodService.LockAsync(_db);
         await LockEmployeeAsync(employeeId);
 
         var request = await _db.OvertimeRequests.SingleOrDefaultAsync(requestInDB =>
@@ -259,6 +265,7 @@ public class OvertimeService
         ValidateOvertimeRequest(updatedRequest);
         await ValidateProjectPeriodAsync(updatedRequest);
         await ValidateExistingRequestsAsync(employeeId, updatedRequest, request.Id);
+        await _periodService.AssignEntriesAsync(request, updatedRequest.StartDateTime, updatedRequest.EndDateTime, resubmitting: true);
 
         var submittedAt = DateTime.UtcNow;
         _db.OvertimeHistoryEvents.Add(new OvertimeHistoryEvent(

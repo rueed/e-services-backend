@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using PerformanceApi.Models;
+using PerformanceApi.Services;
 using TimeSheetSystem.Models;
 
 namespace PerformanceApi.Data;
@@ -636,8 +637,135 @@ public static class DbSeeder
         Ot(pm, ceo, null, 6, 18, 2, "Planned the next quarter's projects.").Submit(4.5)
             .Approve("Paid", 3.5);
 
-        db.SaveChanges();
+        SeedPeriodBalances(db, jordanToday);
         transaction.Commit();
+    }
+
+    // Explicit upgrade for a local phase2 demo database already populated by the earlier seeder.
+    public static async Task SeedExistingOvertimeAsync(AppDbContext db)
+    {
+        var connection = db.Database.GetDbConnection();
+        if (!connection.DataSource.Equals(@"(localdb)\MSSQLLocalDB", StringComparison.OrdinalIgnoreCase) ||
+            connection.Database != "e_servicesDB_phase2")
+            throw new InvalidOperationException("Only the local phase2 demo database can be seeded.");
+
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        await OvertimePeriodService.LockAsync(db);
+        if (await db.OvertimePeriods.AnyAsync())
+        {
+            Console.WriteLine("Overtime periods already configured. No changes made.");
+            return;
+        }
+
+        await db.Departments.LoadAsync();
+        await db.Users.LoadAsync();
+        await db.Projects.LoadAsync();
+        await db.TaskAssignments.Include(a => a.Task).LoadAsync();
+        await db.OvertimeRequests.LoadAsync();
+        SeedPeriodBalances(db, OvertimePeriodService.Today());
+        await transaction.CommitAsync();
+        Console.WriteLine("Demo periods and request entries saved.");
+    }
+
+    private static void SeedPeriodBalances(AppDbContext db, DateOnly jordanToday)
+    {
+        int DepartmentId(string name) => db.Departments.Local.Single(d => d.Name == name).Id;
+        var engDept = DepartmentId("Engineering");
+        var hrDept = DepartmentId("HR");
+        var mktDept = DepartmentId("Marketing");
+        var mgmtDept = DepartmentId("Management");
+        var salesDept = DepartmentId("Sales");
+        var admin = db.Users.Local.Single(u => u.Email == "admin@demo.com");
+        var eng = db.Users.Local.Single(u => u.Email == "manager@demo.com");
+        var portal = db.Projects.Local.Single(p => p.Name == "Employee Portal" && p.IsActive);
+        var pm = db.Users.Local.Single(u => u.Id == portal.CreatedBy);
+        var employees = db.Users.Local.Where(u => u.DepartmentId == engDept && u.IsActive &&
+            u.ManagerCode == eng.EmployeeCode && db.TaskAssignments.Local.Any(a =>
+                a.EmployeeId == u.Id && a.Task.ProjectId == portal.Id && a.Task.IsActive))
+            .OrderBy(u => u.EmployeeCode).ToList();
+
+        void AddPeriod(int departmentId, int startOffset, int endOffset, int hours)
+        {
+            db.OvertimePeriods.Add(new OvertimePeriod
+            {
+                DepartmentId = departmentId,
+                StartDate = jordanToday.AddDays(startOffset),
+                EndDate = jordanToday.AddDays(endOffset),
+                AllocatedMinutes = hours * 60,
+                CreatedBy = admin.Id
+            });
+        }
+
+        AddPeriod(engDept, -45, -23, 160);
+        AddPeriod(engDept, -22, -8, 120);
+        AddPeriod(engDept, -7, 18, 240);
+        AddPeriod(hrDept, -45, -6, 120);
+        AddPeriod(hrDept, -5, 9, 100);
+        AddPeriod(mktDept, -45, -13, 120);
+        AddPeriod(mktDept, -12, 14, 180);
+        AddPeriod(mgmtDept, -45, -9, 120);
+        AddPeriod(mgmtDept, -8, 20, 160);
+        AddPeriod(salesDept, -45, -11, 120);
+        // CRM Rollout is active but Sales has no coverage today.
+        AddPeriod(salesDept, -10, -1, 180);
+        db.SaveChanges();
+        var demoPeriods = db.OvertimePeriods.Local.ToList();
+
+        var noor = employees.Single(u => u.Email == "noor@demo.com");
+        var boundary = jordanToday.AddDays(-8).ToDateTime(new TimeOnly(23, 0));
+        if (!db.OvertimeRequests.Local.Any(r => r.EmployeeId == noor.Id &&
+            r.StartDateTime < boundary.AddHours(2) && r.EndDateTime > boundary))
+            new Overtime(db, noor, eng, pm, portal, jordanToday, 8, 23, 2, "Completed an overnight deployment.")
+                .Submit(6).Approve("Paid", 5).PmApprove(4);
+
+        var engineeringPeriod = demoPeriods.Single(period => period.DepartmentId == engDept &&
+            period.StartDate == jordanToday.AddDays(-7));
+        var engineeringEmployees = db.Users.Local.Where(user => user.DepartmentId == engDept)
+            .Select(user => user.Id).ToHashSet();
+
+        // Add realistic, separate review records to reproduce the example balance from actual requests.
+        void FillEngineeringBalance(string status, int targetMinutes)
+        {
+            var existingMinutes = db.OvertimeRequests.Local
+                .Where(request => engineeringEmployees.Contains(request.EmployeeId) &&
+                    request.Status == status && request.CompensationType == "Paid")
+                .SelectMany(request => OvertimePeriodService.BuildEntries(request, request.StartDateTime,
+                    request.EndDateTime, demoPeriods.Where(period => period.DepartmentId == engDept).ToList()))
+                .Where(entry => entry.OvertimePeriodId == engineeringPeriod.Id).Sum(entry => entry.Minutes);
+            int remaining = targetMinutes - existingMinutes;
+            foreach (var employee in employees)
+            {
+                for (int daysAgo = 2; daysAgo <= 7 && remaining > 0; daysAgo++)
+                {
+                    int hours = Math.Min(5, remaining / 60);
+                    var start = jordanToday.AddDays(-daysAgo).ToDateTime(new TimeOnly(17, 0));
+                    var end = start.AddHours(hours);
+                    if (db.OvertimeRequests.Local.Any(request => request.EmployeeId == employee.Id &&
+                        request.StartDateTime < end && request.EndDateTime > start))
+                        continue;
+
+                    var overtime = new Overtime(db, employee, eng, pm, portal, jordanToday, daysAgo, 17, hours,
+                        "Verified the portal release and resolved deployment issues.")
+                        .Submit(daysAgo - 1).Approve("Paid", daysAgo - 1.25);
+                    if (status == "Approved") overtime.PmApprove(daysAgo - 1.5);
+                    remaining -= hours * 60;
+                }
+            }
+            if (remaining > 0) throw new InvalidOperationException("Demo Engineering overtime balance could not be populated.");
+        }
+
+        FillEngineeringBalance("Approved", 105 * 60);
+        FillEngineeringBalance("ApprovedByManager", 45 * 60);
+
+        foreach (var request in db.OvertimeRequests.Local.ToList())
+        {
+            var employee = db.Users.Local.Single(user => user.Id == request.EmployeeId);
+            var periods = demoPeriods.Where(period => period.DepartmentId == employee.DepartmentId).ToList();
+            db.OvertimePeriodEntries.AddRange(OvertimePeriodService.BuildEntries(
+                request, request.StartDateTime, request.EndDateTime, periods));
+        }
+
+        db.SaveChanges();
     }
 
     private sealed record Goal(string Title, string Description, int Start, int End);
@@ -821,8 +949,8 @@ public static class DbSeeder
             var end = start.AddHours(hours);
             _last = TimeZoneInfo.ConvertTimeToUtc(end, Amman);
 
-            if (end.Date != start.Date || _last > _now)
-                Fail("must end on its work day and before now");
+            if (_last > _now)
+                Fail("must end before now");
             if (project != null && (DateOnly.FromDateTime(start) < project.StartDate ||
                                     DateOnly.FromDateTime(end) > project.EndDate))
                 Fail("must be inside the project period");

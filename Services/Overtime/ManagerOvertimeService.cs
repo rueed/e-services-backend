@@ -11,11 +11,13 @@ public class ManagerOvertimeService
 {
     private readonly AppDbContext _db;
     private readonly IEmployeeDirectory _employeeDirectory;
+    private readonly OvertimePeriodService _periodService;
 
-    public ManagerOvertimeService(AppDbContext db, IEmployeeDirectory employeeDirectory)
+    public ManagerOvertimeService(AppDbContext db, IEmployeeDirectory employeeDirectory, OvertimePeriodService periodService)
     {
         _db = db;
         _employeeDirectory = employeeDirectory;
+        _periodService = periodService;
     }
 
     public async Task<(int Employees, int FollowUp)> GetActionCountsAsync(
@@ -137,6 +139,7 @@ public class ManagerOvertimeService
         // Check the whole batch and save it in one transaction.
         await using var transaction = await _db.Database.BeginTransactionAsync(
             System.Data.IsolationLevel.Serializable);
+        await OvertimePeriodService.LockAsync(_db);
 
         var employeeIds = await _employeeDirectory.GetTeamEmployeeIds(managerId);
         var requestIds = decisionsById.Keys.ToArray();
@@ -165,6 +168,10 @@ public class ManagerOvertimeService
             if (compensationLocked && action != "Return" && action != request.CompensationType)
                 throw new BusinessException("Reapproval must keep the existing compensation type.");
         }
+
+        var approvals = requests.Where(request => decisionsById[request.Id].Action != "Return").ToList();
+        await _periodService.ValidateApprovalsAsync(approvals,
+            approvals.Where(request => decisionsById[request.Id].Action == "Paid").Select(request => request.Id).ToArray());
 
         var reviewedAt = DateTime.UtcNow;
         foreach (var request in requests)

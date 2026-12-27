@@ -471,6 +471,83 @@ namespace PerformanceApi.Migrations
                     b.ToTable("OvertimeHistoryEvents");
                 });
 
+            modelBuilder.Entity("PerformanceApi.Models.OvertimePeriod", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<int>("AllocatedMinutes")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int>("CreatedBy")
+                        .HasColumnType("int");
+
+                    b.Property<int>("DepartmentId")
+                        .HasColumnType("int");
+
+                    b.Property<DateOnly>("EndDate")
+                        .HasColumnType("date");
+
+                    b.Property<DateOnly>("StartDate")
+                        .HasColumnType("date");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CreatedBy");
+
+                    b.HasIndex("DepartmentId", "StartDate", "EndDate")
+                        .IsUnique();
+
+                    b.ToTable("OvertimePeriods", t =>
+                        {
+                            t.HasCheckConstraint("CK_OvertimePeriods_AllocatedMinutes", "[AllocatedMinutes] >= 0");
+
+                            t.HasCheckConstraint("CK_OvertimePeriods_Dates", "[EndDate] >= [StartDate]");
+                        });
+                });
+
+            modelBuilder.Entity("PerformanceApi.Models.OvertimePeriodEntry", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<int>("Minutes")
+                        .HasColumnType("int");
+
+                    b.Property<int>("OvertimePeriodId")
+                        .HasColumnType("int");
+
+                    b.Property<int>("OvertimeRequestId")
+                        .HasColumnType("int");
+
+                    b.Property<DateOnly>("WorkedDate")
+                        .HasColumnType("date");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("OvertimePeriodId");
+
+                    b.HasIndex("OvertimeRequestId", "WorkedDate")
+                        .IsUnique();
+
+                    b.ToTable("OvertimePeriodEntries", t =>
+                        {
+                            t.HasCheckConstraint("CK_OvertimePeriodEntries_Minutes", "[Minutes] > 0 AND [Minutes] <= 1440");
+                        });
+                });
+
             modelBuilder.Entity("PerformanceApi.Models.OvertimeRequest", b =>
                 {
                     b.Property<int>("Id")
@@ -1011,6 +1088,42 @@ namespace PerformanceApi.Migrations
                     b.Navigation("OvertimeRequest");
                 });
 
+            modelBuilder.Entity("PerformanceApi.Models.OvertimePeriod", b =>
+                {
+                    b.HasOne("PerformanceApi.Models.User", null)
+                        .WithMany()
+                        .HasForeignKey("CreatedBy")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PerformanceApi.Models.Department", "Department")
+                        .WithMany()
+                        .HasForeignKey("DepartmentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Department");
+                });
+
+            modelBuilder.Entity("PerformanceApi.Models.OvertimePeriodEntry", b =>
+                {
+                    b.HasOne("PerformanceApi.Models.OvertimePeriod", "OvertimePeriod")
+                        .WithMany("Entries")
+                        .HasForeignKey("OvertimePeriodId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PerformanceApi.Models.OvertimeRequest", "OvertimeRequest")
+                        .WithMany()
+                        .HasForeignKey("OvertimeRequestId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("OvertimePeriod");
+
+                    b.Navigation("OvertimeRequest");
+                });
+
             modelBuilder.Entity("PerformanceApi.Models.OvertimeRequest", b =>
                 {
                     b.HasOne("PerformanceApi.Models.User", null)
@@ -1207,6 +1320,11 @@ namespace PerformanceApi.Migrations
                     b.Navigation("Task");
 
                     b.Navigation("Timesheet");
+                });
+
+            modelBuilder.Entity("PerformanceApi.Models.OvertimePeriod", b =>
+                {
+                    b.Navigation("Entries");
                 });
 
             modelBuilder.Entity("TimeSheetSystem.Models.Project", b =>

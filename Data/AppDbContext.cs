@@ -65,6 +65,8 @@ public class AppDbContext : DbContext
     public DbSet<ProjectManagerAssignment> ProjectManagerAssignments { get; set; }
     public DbSet<OvertimeRequest> OvertimeRequests { get; set; }
     public DbSet<OvertimeHistoryEvent> OvertimeHistoryEvents => Set<OvertimeHistoryEvent>();
+    public DbSet<OvertimePeriod> OvertimePeriods => Set<OvertimePeriod>();
+    public DbSet<OvertimePeriodEntry> OvertimePeriodEntries => Set<OvertimePeriodEntry>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -186,6 +188,31 @@ public class AppDbContext : DbContext
             .OnDelete(DeleteBehavior.Restrict);
 
 // Overtime relationships ==========
+
+modelBuilder.Entity<OvertimePeriod>(entity =>
+{
+    entity.ToTable(table =>
+    {
+        table.HasCheckConstraint("CK_OvertimePeriods_Dates", "[EndDate] >= [StartDate]");
+        table.HasCheckConstraint("CK_OvertimePeriods_AllocatedMinutes", "[AllocatedMinutes] >= 0");
+    });
+    entity.HasIndex(period => new { period.DepartmentId, period.StartDate, period.EndDate }).IsUnique();
+    entity.HasOne(period => period.Department).WithMany()
+        .HasForeignKey(period => period.DepartmentId).OnDelete(DeleteBehavior.Restrict);
+    entity.HasOne<User>().WithMany()
+        .HasForeignKey(period => period.CreatedBy).OnDelete(DeleteBehavior.Restrict);
+});
+
+modelBuilder.Entity<OvertimePeriodEntry>(entity =>
+{
+    entity.ToTable(table => table.HasCheckConstraint(
+        "CK_OvertimePeriodEntries_Minutes", "[Minutes] > 0 AND [Minutes] <= 1440"));
+    entity.HasIndex(entry => new { entry.OvertimeRequestId, entry.WorkedDate }).IsUnique();
+    entity.HasOne(entry => entry.OvertimeRequest).WithMany()
+        .HasForeignKey(entry => entry.OvertimeRequestId).OnDelete(DeleteBehavior.Restrict);
+    entity.HasOne(entry => entry.OvertimePeriod).WithMany(period => period.Entries)
+        .HasForeignKey(entry => entry.OvertimePeriodId).OnDelete(DeleteBehavior.Restrict);
+});
 
 modelBuilder.Entity<OvertimeHistoryEvent>(entity =>
 {
