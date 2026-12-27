@@ -26,14 +26,21 @@ internal static class OvertimeQueries
 
     internal enum ListView { Employee, Manager, FollowUp, Project, History }
 
+    internal static IQueryable<OvertimeRequest> ForNotifications(AppDbContext db,
+        IQueryable<OvertimeRequest> requests, OvertimeFilters? filters, ListView view)
+    {
+        filters ??= new OvertimeFilters();
+        return Filter(db, requests, filters, view, filters.MonthStart());
+    }
+
     internal static IQueryable<OvertimeRequest> Filter(AppDbContext db, IQueryable<OvertimeRequest> requests,
         OvertimeFilters filters, ListView view, DateTime monthStart)
     {
         var monthEnd = monthStart.AddMonths(1);
         // My Submissions shows only the requests worked in the selected month, whatever their status
-        if (view == ListView.Employee)
+        if (view is ListView.Employee or ListView.FollowUp)
             requests = requests.Where(r => r.StartDateTime < monthEnd && r.EndDateTime > monthStart);
-        else if (view is ListView.FollowUp or ListView.History)
+        else if (view == ListView.History)
             requests = requests.Where(r => r.Status != "Approved" ||
                 (r.StartDateTime < monthEnd && r.EndDateTime > monthStart));
         if (filters.ProjectId.HasValue)

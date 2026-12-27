@@ -29,9 +29,10 @@ public class ProjectManagerOvertimeService
             request.Project.CreatedBy == projectManagerId);
     }
 
-    public Task<int> GetActionCountAsync(int projectManagerId)
+    public Task<int> GetActionCountAsync(int projectManagerId, OvertimeFilters? filters = null)
     {
-        return OwnedProjectRequests(projectManagerId)
+        return OvertimeQueries.ForNotifications(_db, OwnedProjectRequests(projectManagerId),
+            filters, OvertimeQueries.ListView.Project)
             .CountAsync(request => request.Status == "ApprovedByManager");
     }
 
