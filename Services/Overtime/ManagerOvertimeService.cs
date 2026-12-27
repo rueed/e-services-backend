@@ -21,13 +21,16 @@ public class ManagerOvertimeService
     }
 
     public async Task<(int Employees, int FollowUp)> GetActionCountsAsync(
-        int managerId, DateTime? followUpSeen, int[] readIds)
+        int managerId, DateTime? followUpSeen, int[] readIds,
+        OvertimeFilters? employeesFilters = null, OvertimeFilters? followUpFilters = null)
     {
         var employeeIds = await _employeeDirectory.GetTeamEmployeeIds(managerId);
         var teamRequests = _db.OvertimeRequests.Where(request => employeeIds.Contains(request.EmployeeId));
 
-        var employees = await teamRequests.CountAsync(request => request.Status == "Submitted");
-        var followUp = await teamRequests.CountAsync(request =>
+        var employees = await OvertimeQueries.ForNotifications(_db, teamRequests,
+            employeesFilters, OvertimeQueries.ListView.Manager).CountAsync(request => request.Status == "Submitted");
+        var followUp = await OvertimeQueries.ForNotifications(_db, teamRequests,
+            followUpFilters, OvertimeQueries.ListView.FollowUp).CountAsync(request =>
             request.OvertimeType == "Project" &&
             (request.Status == "ReturnedByProjectManager" ||
              (request.Status == "Approved" && !EF.Parameter(readIds).Contains(request.Id) &&

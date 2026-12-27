@@ -41,7 +41,9 @@ public class OvertimeFilters : IValidatableObject
     }
 }
 
-public record SeenApprovals(int[] Submissions, int[] FollowUp);
+public record SeenApprovals(int[] Submissions, int[] FollowUp,
+    OvertimeFilters? SubmissionsFilters = null, OvertimeFilters? FollowUpFilters = null,
+    OvertimeFilters? EmployeesFilters = null, OvertimeFilters? ProjectFilters = null);
 
 public record OvertimeNotificationCountsDto(int MySubmissions, int Employees, int FollowUp, int ProjectRequests);
 

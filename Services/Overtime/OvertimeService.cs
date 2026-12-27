@@ -31,7 +31,9 @@ public class OvertimeService
         DateTime? submissionsSeen = null, DateTime? followUpSeen = null, SeenApprovals? seen = null)
     {
         int[] readIds = seen?.Submissions ?? [];
-        var mySubmissions = await _db.OvertimeRequests.CountAsync(request =>
+        var submissions = OvertimeQueries.ForNotifications(_db, _db.OvertimeRequests,
+            seen?.SubmissionsFilters, OvertimeQueries.ListView.Employee);
+        var mySubmissions = await submissions.CountAsync(request =>
             request.EmployeeId == userId &&
             (request.Status == "ReturnedByManager" ||
              (request.Status == "Approved" && !EF.Parameter(readIds).Contains(request.Id) &&
@@ -40,10 +42,11 @@ public class OvertimeService
         int employees = 0;
         int followUp = 0;
         if (isManager)
-            (employees, followUp) = await _managerService.GetActionCountsAsync(userId, followUpSeen, seen?.FollowUp ?? []);
+            (employees, followUp) = await _managerService.GetActionCountsAsync(userId, followUpSeen, seen?.FollowUp ?? [],
+                seen?.EmployeesFilters, seen?.FollowUpFilters);
 
         var projectRequests = isProjectManager
-            ? await _projectManagerService.GetActionCountAsync(userId)
+            ? await _projectManagerService.GetActionCountAsync(userId, seen?.ProjectFilters)
             : 0;
 
         return new OvertimeNotificationCountsDto(mySubmissions, employees, followUp, projectRequests);
