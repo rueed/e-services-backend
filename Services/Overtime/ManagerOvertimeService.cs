@@ -38,16 +38,16 @@ public class ManagerOvertimeService
         return (employees, followUp);
     }
 
-    public async Task<OvertimePage> GetManagerRequestsAsync(int managerId, OvertimeFilters filters)
+    public async Task<OvertimeRequestList> GetManagerRequestsAsync(int managerId, OvertimeFilters filters)
     {
         var employeeIds = await _employeeDirectory.GetTeamEmployeeIds(managerId);
 
         var requests = _db.OvertimeRequests.Where(request =>
             request.Status == "Submitted" && employeeIds.Contains(request.EmployeeId));
-        return await OvertimeQueries.PageAsync(_db, requests, filters, OvertimeQueries.ListView.Manager);
+        return await OvertimeQueries.ListAsync(_db, requests, filters, OvertimeQueries.ListView.Manager);
     }
 
-    public async Task<OvertimePage> GetManagerFollowUpAsync(int managerId, OvertimeFilters filters)
+    public async Task<OvertimeRequestList> GetManagerFollowUpAsync(int managerId, OvertimeFilters filters)
     {
         var employeeIds = await _employeeDirectory.GetTeamEmployeeIds(managerId);
         var requests = _db.OvertimeRequests.Where(request =>
@@ -56,7 +56,7 @@ public class ManagerOvertimeService
             (request.Status == "ReturnedByProjectManager" || request.Status == "ApprovedByManager" ||
              request.Status == "Approved"));
 
-        return await OvertimeQueries.PageAsync(_db, requests, filters, OvertimeQueries.ListView.FollowUp);
+        return await OvertimeQueries.ListAsync(_db, requests, filters, OvertimeQueries.ListView.FollowUp);
     }
 
     public async Task<List<OvertimeHistoryEventDto>?> GetManagerRequestHistoryAsync(int managerId, int requestId)

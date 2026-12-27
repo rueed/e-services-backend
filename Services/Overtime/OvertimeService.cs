@@ -291,14 +291,14 @@ public class OvertimeService
         return true;
     }
 
-    public Task<OvertimePage> GetReturnedRequestsAsync(int employeeId, OvertimeFilters filters)
+    public Task<OvertimeRequestList> GetReturnedRequestsAsync(int employeeId, OvertimeFilters filters)
     {
         var requests = _db.OvertimeRequests.Where(request =>
             request.EmployeeId == employeeId &&
             (request.Status == "Submitted" || request.Status == "ApprovedByManager" ||
              request.Status == "ReturnedByProjectManager" || request.Status == "ReturnedByManager" ||
              request.Status == "Approved"));
-        return OvertimeQueries.PageAsync(_db, requests, filters, OvertimeQueries.ListView.Employee);
+        return OvertimeQueries.ListAsync(_db, requests, filters, OvertimeQueries.ListView.Employee);
     }
 
     public Task<List<OvertimeHistoryEventDto>?> GetEmployeeRequestHistoryAsync(int employeeId, int requestId)
@@ -309,10 +309,10 @@ public class OvertimeService
     }
 
     // Existing controller entry points delegate to the corresponding workflow service.
-    public Task<OvertimePage> GetManagerRequestsAsync(int managerId, OvertimeFilters filters) =>
+    public Task<OvertimeRequestList> GetManagerRequestsAsync(int managerId, OvertimeFilters filters) =>
         _managerService.GetManagerRequestsAsync(managerId, filters);
 
-    public Task<OvertimePage> GetManagerFollowUpAsync(int managerId, OvertimeFilters filters) =>
+    public Task<OvertimeRequestList> GetManagerFollowUpAsync(int managerId, OvertimeFilters filters) =>
         _managerService.GetManagerFollowUpAsync(managerId, filters);
 
     public Task<List<OvertimeHistoryEventDto>?> GetManagerRequestHistoryAsync(int managerId, int requestId) =>
@@ -333,7 +333,7 @@ public class OvertimeService
     public Task<List<ProjectOvertimeTotalDto>> GetProjectOvertimeTotalsAsync(int projectManagerId, OvertimeFilters filters) =>
         _projectManagerService.GetProjectOvertimeTotalsAsync(projectManagerId, filters);
 
-    public Task<OvertimePage> GetProjectManagerRequestsAsync(int projectManagerId, bool approved, OvertimeFilters filters) =>
+    public Task<OvertimeRequestList> GetProjectManagerRequestsAsync(int projectManagerId, bool approved, OvertimeFilters filters) =>
         _projectManagerService.GetProjectManagerRequestsAsync(projectManagerId, approved, filters);
 
     public Task<OvertimeRequestDto?> GetProjectRequestAsync(int projectManagerId, int requestId) =>
