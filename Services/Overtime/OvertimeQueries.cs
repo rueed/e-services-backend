@@ -37,12 +37,7 @@ internal static class OvertimeQueries
         OvertimeFilters filters, ListView view, DateTime monthStart)
     {
         var monthEnd = monthStart.AddMonths(1);
-        // My Submissions shows only the requests worked in the selected month, whatever their status
-        if (view is ListView.Employee or ListView.FollowUp)
-            requests = requests.Where(r => r.StartDateTime < monthEnd && r.EndDateTime > monthStart);
-        else if (view == ListView.History)
-            requests = requests.Where(r => r.Status != "Approved" ||
-                (r.StartDateTime < monthEnd && r.EndDateTime > monthStart));
+        requests = requests.Where(r => r.StartDateTime < monthEnd && r.EndDateTime > monthStart);
         if (filters.ProjectId.HasValue)
             requests = requests.Where(r => r.ProjectId == filters.ProjectId);
         if (filters.OvertimeType != null)
@@ -64,19 +59,13 @@ internal static class OvertimeQueries
         return requests;
     }
 
-    internal static async Task<OvertimePage> PageAsync(AppDbContext db, IQueryable<OvertimeRequest> authorized,
+    internal static async Task<OvertimeRequestList> ListAsync(AppDbContext db, IQueryable<OvertimeRequest> authorized,
         OvertimeFilters filters, ListView view)
     {
         var monthStart = filters.MonthStart();
         var requests = Filter(db, authorized, filters, view, monthStart);
-        var count = await requests.CountAsync();
-        var lastPage = Math.Max(1, (int)Math.Ceiling((double)count / filters.PageSize));
-        var page = Math.Min(filters.PageNumber, lastPage);
-
         var includeEmail = view is ListView.FollowUp or ListView.Project or ListView.History;
         var items = await SelectRequests(db, requests, includeEmail, view, filters.OldestFirst)
-            .Skip((page - 1) * filters.PageSize)
-            .Take(filters.PageSize)
             .ToListAsync();
 
         var projects = await db.Projects
@@ -84,7 +73,7 @@ internal static class OvertimeQueries
             .OrderBy(p => p.Name).ThenBy(p => p.Id)
             .Select(p => new OvertimeProjectDto(p.Id, p.Name)).ToListAsync();
 
-        return new OvertimePage(items, count, page, filters.PageSize, projects);
+        return new OvertimeRequestList(items, projects);
     }
 
     internal static IQueryable<OvertimeRequestDto> SelectRequests(AppDbContext db,

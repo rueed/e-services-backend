@@ -55,7 +55,7 @@ public class ProjectManagerOvertimeService
             .ToListAsync();
     }
 
-    public Task<OvertimePage> GetProjectManagerRequestsAsync(int projectManagerId, bool approved, OvertimeFilters filters)
+    public Task<OvertimeRequestList> GetProjectManagerRequestsAsync(int projectManagerId, bool approved, OvertimeFilters filters)
     {
         var requests = OwnedProjectRequests(projectManagerId);
         if (approved)
@@ -69,7 +69,7 @@ public class ProjectManagerOvertimeService
                 request.Status == "ReturnedByProjectManager" || request.Status == "ReturnedByManager");
         }
 
-        return OvertimeQueries.PageAsync(_db, requests, filters,
+        return OvertimeQueries.ListAsync(_db, requests, filters,
             approved ? OvertimeQueries.ListView.History : OvertimeQueries.ListView.Project);
     }
 

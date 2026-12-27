@@ -3,19 +3,10 @@ using System.Globalization;
 
 namespace PerformanceApi.Dtos;
 
-public record PagedResult<T>(List<T> Items, int TotalCount, int PageNumber, int PageSize);
-
-// Project choices cover the authorized list, including projects on other pages.
-public record OvertimePage(List<OvertimeRequestDto> Items, int TotalCount, int PageNumber,
-    int PageSize, List<OvertimeProjectDto> Projects)
-    : PagedResult<OvertimeRequestDto>(Items, TotalCount, PageNumber, PageSize);
+public record OvertimeRequestList(List<OvertimeRequestDto> Items, List<OvertimeProjectDto> Projects);
 
 public class OvertimeFilters : IValidatableObject
 {
-    [Range(1, int.MaxValue)]
-    public int PageNumber { get; set; } = 1;
-    [Range(1, 50)]
-    public int PageSize { get; set; } = 10;
     public string? Month { get; set; }
     public int? ProjectId { get; set; }
     public string? Status { get; set; }
