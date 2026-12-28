@@ -9,4 +9,7 @@ public class HistoryEntryDto
     public string ActorName { get; set; } = string.Empty;
     public bool ActorIsSelf { get; set; }
     public string? Note { get; set; }
+    // the objective's performance year and version (null for entries without an objective)
+    public string? YearName { get; set; }
+    public int? Version { get; set; }
 }

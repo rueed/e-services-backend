@@ -70,6 +70,7 @@ public class EvaluationsController : ControllerBase
         var gaps = await _context.Objectives
             .Where(o => o.User!.ManagerCode == managerCode && o.User.IsActive
                      && o.SelfRating != null && o.ManagerRating != null)
+            .InCurrentSets(_context)
             .Select(o => Math.Abs(o.SelfRating!.Value - o.ManagerRating!.Value))
             .ToListAsync();
 
@@ -87,8 +88,11 @@ public class EvaluationsController : ControllerBase
         if (dto.Rating < 1 || dto.Rating > 5)
             return BadRequest(new { title = "Rating must be between 1 and 5" });
 
+        // only the current set can be rated (an older version stays as it was)
         var objective = await _context.Objectives
-            .FirstOrDefaultAsync(o => o.Id == id && o.EmployeeCode == employeeCode);
+            .Where(o => o.Id == id && o.EmployeeCode == employeeCode)
+            .InCurrentSets(_context)
+            .FirstOrDefaultAsync();
 
         if (objective == null)
             return NotFound(new { title = "Objective not found" });
@@ -100,7 +104,8 @@ public class EvaluationsController : ControllerBase
             return BadRequest(new { title = "You already rated this objective" });
 
         objective.SelfRating = dto.Rating;
-        objective.EvaluationStatus = EvaluationStatus.PendingManagerReview; 
+        objective.EvaluationStatus = EvaluationStatus.PendingManagerReview;
+        objective.UpdatedAt = DateTime.UtcNow; // newest activity first in My Team / Team Evaluations
 
         await _context.SaveChangesAsync();
         _context.HistoryEntries.Add(new HistoryEntry
@@ -115,7 +120,7 @@ public class EvaluationsController : ControllerBase
         });
         await _context.SaveChangesAsync();
         _emails.Notify(PerformanceEmailKind.SelfRated, employeeCode, employeeCode,
-            [new PerformanceEmailItem(objective.Title, $"{dto.Rating}/5")]);
+            [new PerformanceEmailItem(objective.Title, $"{dto.Rating}/5")], version: objective.Version);
 
         return Ok(await ToDtoAsync(objective.Id));
     }
@@ -130,6 +135,7 @@ public class EvaluationsController : ControllerBase
             .Where(o => o.EmployeeCode == employeeCode
                      && o.Status == ObjectiveStatus.Approved
                      && o.SelfRating == null)
+            .InCurrentSets(_context)
             .Select(o => new { o.Id, o.Title })
             .ToListAsync();
 
@@ -159,58 +165,110 @@ public class EvaluationsController : ControllerBase
         if (objective.EvaluationStatus != EvaluationStatus.PendingManagerReview)
             return BadRequest(new { title = "This objective is not waiting for your review right now" });
 
+        // The manager decides once (approve as-is or re-evaluate). After that ManagerRating is
+        // final; a later review request is answered with PUT .../reply, which keeps the rating.
+        if (objective.ManagerRating != null)
+            return BadRequest(new { title = "The rating is already final. Reply to the employee instead." });
+
+        var comment = string.IsNullOrWhiteSpace(dto.Comment) ? null : dto.Comment.Trim();
+        HistoryAction action;
+        PerformanceEmailKind emailKind;
+
         if (dto.Rating.HasValue)
         {
             if (dto.Rating < 1 || dto.Rating > 5)
                 return BadRequest(new { title = "Rating must be between 1 and 5" });
 
-            if (string.IsNullOrWhiteSpace(dto.Comment))
+            if (comment == null)
                 return BadRequest(new { title = "Please write a comment explaining the re-evaluation" });
 
             objective.ManagerRating = dto.Rating.Value;
             objective.ManagerAccepted = false;
-            objective.ManagerComment = dto.Comment.Trim();
-            objective.EvaluationStatus = EvaluationStatus.AwaitingEmployeeResponse;
-
-            _context.HistoryEntries.Add(new HistoryEntry
-            {
-                EmployeeCode = objective.EmployeeCode,
-                ObjectiveId = objective.Id,
-                ObjectiveTitle = objective.Title,
-                Action = HistoryAction.ManagerReEvaluated,
-                ActorEmployeeCode = managerCode,
-                Note = dto.Comment.Trim(),
-                CreatedAt = DateTime.UtcNow,
-            });
+            objective.ManagerComment = comment;
+            action = HistoryAction.ManagerReEvaluated;
+            emailKind = PerformanceEmailKind.RatingsReEvaluated;
         }
         else
         {
             objective.ManagerRating = objective.SelfRating;
             objective.ManagerAccepted = true;
-            objective.ManagerComment = null; // an older re-evaluation comment no longer applies
-            objective.EvaluationStatus = EvaluationStatus.Resolved;
-
-            _context.HistoryEntries.Add(new HistoryEntry
-            {
-                EmployeeCode = objective.EmployeeCode,
-                ObjectiveId = objective.Id,
-                ObjectiveTitle = objective.Title,
-                Action = HistoryAction.ManagerApproved,
-                ActorEmployeeCode = managerCode,
-                CreatedAt = DateTime.UtcNow,
-            });
+            objective.ManagerComment = null;
+            action = HistoryAction.ManagerApproved;
+            emailKind = PerformanceEmailKind.RatingsAccepted;
         }
+
+        // either way the employee closes the loop: sign off, or ask for review
+        objective.ManagerReply = null;
+        objective.EvaluationStatus = EvaluationStatus.AwaitingEmployeeResponse;
+        objective.UpdatedAt = DateTime.UtcNow; // newest activity first in My Team / Team Evaluations
+        _context.HistoryEntries.Add(new HistoryEntry
+        {
+            EmployeeCode = objective.EmployeeCode,
+            ObjectiveId = objective.Id,
+            ObjectiveTitle = objective.Title,
+            Action = action,
+            ActorEmployeeCode = managerCode,
+            Note = objective.ManagerComment,
+            CreatedAt = DateTime.UtcNow,
+        });
         await _context.SaveChangesAsync();
-        if (dto.Rating.HasValue)
-            _emails.Notify(PerformanceEmailKind.RatingsReEvaluated, objective.EmployeeCode, managerCode,
-                [new PerformanceEmailItem(objective.Title, $"your rating {objective.SelfRating}/5, manager's rating {objective.ManagerRating}/5")],
-                objective.ManagerComment);
-        else
-            _emails.Notify(PerformanceEmailKind.RatingsAccepted, objective.EmployeeCode, managerCode,
-                [new PerformanceEmailItem(objective.Title, $"{objective.ManagerRating}/5")]);
+
+        var detail = emailKind == PerformanceEmailKind.RatingsReEvaluated
+            ? $"your rating {objective.SelfRating}/5, manager's rating {objective.ManagerRating}/5"
+            : $"{objective.ManagerRating}/5";
+        _emails.Notify(emailKind, objective.EmployeeCode, managerCode,
+            [new PerformanceEmailItem(objective.Title, detail)], objective.ManagerComment, version: objective.Version);
 
         return Ok(await ToDtoAsync(objective.Id));
     }
+    // The manager answers a review request once the rating is final: a message only.
+    // ManagerRating and ManagerAccepted stay as they are; the employee can sign off again.
+    [HttpPut("objectives/{id:int}/reply")]
+    [Authorize(Policy = "Manager")]
+    public async Task<IActionResult> ReplyToReview(int id, ManagerReplyDto dto)
+    {
+        var managerCode = await GetMyEmployeeCodeAsync();
+        if (managerCode == null) return Unauthorized();
+
+        if (string.IsNullOrWhiteSpace(dto.Message))
+            return BadRequest(new { title = "Please write a reply to the employee" });
+
+        var objective = await _context.Objectives.FirstOrDefaultAsync(o => o.Id == id);
+        if (objective == null)
+            return NotFound(new { title = "Objective not found" });
+
+        var isMyTeamMember = await _context.Users
+            .AnyAsync(u => u.EmployeeCode == objective.EmployeeCode && u.ManagerCode == managerCode && u.IsActive);
+        if (!isMyTeamMember)
+            return NotFound(new { title = "Objective not found" });
+
+        if (objective.EvaluationStatus != EvaluationStatus.PendingManagerReview)
+            return BadRequest(new { title = "This objective is not waiting for your review right now" });
+
+        if (objective.ManagerRating == null)
+            return BadRequest(new { title = "Approve or re-evaluate the rating first" });
+
+        var message = dto.Message.Trim();
+        objective.ManagerReply = message;
+        objective.EvaluationStatus = EvaluationStatus.AwaitingEmployeeResponse;
+        objective.UpdatedAt = DateTime.UtcNow; // newest activity first in My Team / Team Evaluations
+        _context.HistoryEntries.Add(new HistoryEntry
+        {
+            EmployeeCode = objective.EmployeeCode,
+            ObjectiveId = objective.Id,
+            ObjectiveTitle = objective.Title,
+            Action = HistoryAction.ManagerReplied,
+            ActorEmployeeCode = managerCode,
+            Note = message,
+            CreatedAt = DateTime.UtcNow,
+        });
+        await _context.SaveChangesAsync();
+        _emails.Notify(PerformanceEmailKind.ManagerReplied, objective.EmployeeCode, managerCode,
+            [new PerformanceEmailItem(objective.Title, $"rating stays {objective.ManagerRating}/5")], message, version: objective.Version);
+
+        return Ok(await ToDtoAsync(objective.Id));
+    }
+
     [HttpPut("objectives/{id:int}/signoff")]
     public async Task<IActionResult> SignOffObjectiveRating(int id)
     {
@@ -227,9 +285,7 @@ public class EvaluationsController : ControllerBase
             return BadRequest(new { title = "There is nothing to sign off on right now" });
 
         objective.EvaluationStatus = EvaluationStatus.Resolved;
-        await _context.SaveChangesAsync();
-        objective.EvaluationStatus = EvaluationStatus.Resolved;
-
+        objective.UpdatedAt = DateTime.UtcNow; // newest activity first in My Team / Team Evaluations
         _context.HistoryEntries.Add(new HistoryEntry
         {
             EmployeeCode = employeeCode,
@@ -241,7 +297,7 @@ public class EvaluationsController : ControllerBase
         });
         await _context.SaveChangesAsync();
         _emails.Notify(PerformanceEmailKind.SignedOff, employeeCode, employeeCode,
-            [new PerformanceEmailItem(objective.Title, $"final rating {objective.ManagerRating}/5")]);
+            [new PerformanceEmailItem(objective.Title, $"final rating {objective.ManagerRating}/5")], version: objective.Version);
         return Ok(await ToDtoAsync(objective.Id));
     }
 
@@ -265,9 +321,7 @@ public class EvaluationsController : ControllerBase
 
         objective.EmployeeReviewMessage = dto.Message.Trim();
         objective.EvaluationStatus = EvaluationStatus.PendingManagerReview;
-        await _context.SaveChangesAsync();
-        objective.EmployeeReviewMessage = dto.Message.Trim();
-        objective.EvaluationStatus = EvaluationStatus.PendingManagerReview;
+        objective.UpdatedAt = DateTime.UtcNow; // newest activity first in My Team / Team Evaluations
 
         _context.HistoryEntries.Add(new HistoryEntry
         {
@@ -281,7 +335,7 @@ public class EvaluationsController : ControllerBase
         });
         await _context.SaveChangesAsync();
         _emails.Notify(PerformanceEmailKind.ReviewRequested, employeeCode, employeeCode,
-            [new PerformanceEmailItem(objective.Title, $"your rating {objective.ManagerRating}/5")], dto.Message.Trim());
+            [new PerformanceEmailItem(objective.Title, $"your rating {objective.ManagerRating}/5")], dto.Message.Trim(), version: objective.Version);
 
         return Ok(await ToDtoAsync(objective.Id));
     }

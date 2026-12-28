@@ -413,6 +413,12 @@ namespace PerformanceApi.Migrations
                     b.Property<int?>("ManagerRating")
                         .HasColumnType("int");
 
+                    b.Property<string>("ManagerReply")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<int>("PerformanceYearId")
+                        .HasColumnType("int");
+
                     b.Property<int>("Progress")
                         .HasColumnType("int");
 
@@ -439,11 +445,18 @@ namespace PerformanceApi.Migrations
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("datetime2");
 
+                    b.Property<int>("Version")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int")
+                        .HasDefaultValue(1);
+
                     b.HasKey("Id");
 
-                    b.HasIndex("EmployeeCode");
+                    b.HasIndex("PerformanceYearId");
 
                     b.HasIndex("ReviewedByEmployeeCode");
+
+                    b.HasIndex("EmployeeCode", "PerformanceYearId", "Version");
 
                     b.ToTable("Objectives");
                 });
@@ -616,6 +629,36 @@ namespace PerformanceApi.Migrations
                     b.HasIndex("UserId");
 
                     b.ToTable("PasswordSetupTokens");
+                });
+
+            modelBuilder.Entity("PerformanceApi.Models.PerformanceYear", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime>("EndDate")
+                        .HasColumnType("date");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<DateTime>("StartDate")
+                        .HasColumnType("date");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Name")
+                        .IsUnique();
+
+                    b.ToTable("PerformanceYears");
                 });
 
             modelBuilder.Entity("PerformanceApi.Models.RevokedSession", b =>
@@ -1076,11 +1119,19 @@ namespace PerformanceApi.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
+                    b.HasOne("PerformanceApi.Models.PerformanceYear", "PerformanceYear")
+                        .WithMany()
+                        .HasForeignKey("PerformanceYearId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
                     b.HasOne("PerformanceApi.Models.User", "ReviewedBy")
                         .WithMany()
                         .HasForeignKey("ReviewedByEmployeeCode")
                         .HasPrincipalKey("EmployeeCode")
                         .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("PerformanceYear");
 
                     b.Navigation("ReviewedBy");
 

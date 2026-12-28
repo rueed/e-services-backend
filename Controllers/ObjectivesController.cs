@@ -16,7 +16,7 @@ public class ObjectivesController : ControllerBase
     private readonly AppDbContext _context;
     private readonly PerformanceEmailNotifier _emails;
 
-    private const int MinObjectives = 3;
+    private const int MinObjectives = ObjectiveCycle.MinObjectives;
 
     public ObjectivesController(AppDbContext context, PerformanceEmailNotifier emails)
     {
@@ -24,8 +24,35 @@ public class ObjectivesController : ControllerBase
         _emails = emails;
     }
 
+    // each objective with its description and period, for the email's objectives list
     private static IEnumerable<PerformanceEmailItem> Titles(IEnumerable<Objective> objectives) =>
-        objectives.Select(o => new PerformanceEmailItem(o.Title));
+        objectives.OrderBy(o => o.Id).Select(o => new PerformanceEmailItem(o.Title, null,
+            string.IsNullOrWhiteSpace(o.Description) ? null : o.Description,
+            string.Format(System.Globalization.CultureInfo.InvariantCulture, "{0:d MMM yyyy} – {1:d MMM yyyy}", o.StartDate, o.EndDate)));
+
+    // the version of a batch (all objectives in one action share it); version 2+ is named in the email
+    private static int VersionOf(IEnumerable<Objective> objectives) =>
+        objectives.Select(o => o.Version).DefaultIfEmpty(1).Max();
+
+    // GET api/objectives/cycle -> the current performance year and where I stand in it
+    // { year: { id, name, startDate, endDate } | null, version, canRevise }
+    [HttpGet("cycle")]
+    public async Task<IActionResult> GetCycle()
+    {
+        var employeeCode = await GetMyEmployeeCodeAsync();
+        if (employeeCode == null) return Unauthorized();
+
+        var state = await ObjectiveCycle.StateAsync(_context, employeeCode);
+        return Ok(new
+        {
+            year = state.Year == null ? null : new
+            {
+                state.Year.Id, state.Year.Name, state.Year.StartDate, state.Year.EndDate,
+            },
+            version = state.Version,
+            canRevise = state.CanRevise,
+        });
+    }
 
     [HttpPost]
     public async Task<IActionResult> Create(CreateObjectiveDto dto)
@@ -33,13 +60,18 @@ public class ObjectivesController : ControllerBase
         var employeeCode = await GetMyEmployeeCodeAsync();
         if (employeeCode == null) return Unauthorized();
 
-        var alreadySubmitted = await _context.Objectives
-            .AnyAsync(o => o.EmployeeCode == employeeCode && o.Status != ObjectiveStatus.Draft);
-        if (alreadySubmitted)
+        // a new objective goes into the current year: into the version being written, or it
+        // starts the next version when the latest one was approved ("Revise")
+        var state = await ObjectiveCycle.StateAsync(_context, employeeCode);
+        if (state.Year == null)
+            return BadRequest(new { title = "No performance year is open today. HR has to set one up first." });
+        if (state.WriteVersion == null)
             return BadRequest(new { title = "You already submitted your objectives, so you cannot add new ones" });
 
         var objective = new Objective
         {
+            PerformanceYearId = state.Year.Id,
+            Version = state.WriteVersion.Value,
             Title = dto.Title,
             Description = dto.Description,
             StartDate = dto.StartDate,
@@ -99,6 +131,7 @@ public class ObjectivesController : ControllerBase
         if (employeeCode == null) return Unauthorized();
         var objectives = await _context.Objectives
             .Where(o => o.EmployeeCode == employeeCode)
+            .InCurrentSets(_context)
             .Select(ObjectiveDto.Projection)
             .ToListAsync();
         return Ok(objectives);
@@ -112,7 +145,9 @@ public class ObjectivesController : ControllerBase
         if (employeeCode == null) return Unauthorized();
 
         var alreadySubmitted = await _context.Objectives
-            .AnyAsync(o => o.EmployeeCode == employeeCode && o.Status != ObjectiveStatus.Draft);
+            .Where(o => o.EmployeeCode == employeeCode)
+            .InCurrentSets(_context)
+            .AnyAsync(o => o.Status != ObjectiveStatus.Draft);
         if (alreadySubmitted)
             return BadRequest(new { title = "You already submitted your objectives" });
 
@@ -121,7 +156,8 @@ public class ObjectivesController : ControllerBase
             return BadRequest(new { title = $"You need at least {MinObjectives} objectives to submit" });
 
         var chosen = await _context.Objectives
-            .Where(o => o.EmployeeCode == employeeCode && ids.Contains(o.Id))
+            .Where(o => o.EmployeeCode == employeeCode && ids.Contains(o.Id) && o.Status == ObjectiveStatus.Draft)
+            .InCurrentSets(_context)
             .ToListAsync();
 
         if (chosen.Count != ids.Count)
@@ -146,7 +182,7 @@ public class ObjectivesController : ControllerBase
 
         await _context.SaveChangesAsync();
         // one email to the manager for the whole batch (sent in the background, never fails the request)
-        _emails.Notify(PerformanceEmailKind.ObjectivesSubmitted, employeeCode, employeeCode, Titles(chosen));
+        _emails.Notify(PerformanceEmailKind.ObjectivesSubmitted, employeeCode, employeeCode, Titles(chosen), version: VersionOf(chosen));
         return Ok(await _context.Objectives
             .Where(o => o.EmployeeCode == employeeCode && ids.Contains(o.Id))
             .Select(ObjectiveDto.Projection)
@@ -162,6 +198,7 @@ public class ObjectivesController : ControllerBase
 
         var rejected = await _context.Objectives
             .Where(o => o.EmployeeCode == employeeCode && o.Status == ObjectiveStatus.Rejected)
+            .InCurrentSets(_context)
             .ToListAsync();
 
         if (rejected.Count == 0)
@@ -185,7 +222,7 @@ public class ObjectivesController : ControllerBase
         }
 
         await _context.SaveChangesAsync();
-        _emails.Notify(PerformanceEmailKind.ObjectivesResubmitted, employeeCode, employeeCode, Titles(rejected));
+        _emails.Notify(PerformanceEmailKind.ObjectivesResubmitted, employeeCode, employeeCode, Titles(rejected), version: VersionOf(rejected));
         return Ok();
     }
 
@@ -198,6 +235,7 @@ public class ObjectivesController : ControllerBase
 
         var list = await _context.Objectives
             .Where(o => o.User!.ManagerCode == managerCode && o.User.IsActive)
+            .InCurrentSets(_context)
             .OrderByDescending(o => o.CreatedAt)
             .Select(ObjectiveDto.Projection)
             .ToListAsync();
@@ -216,6 +254,7 @@ public class ObjectivesController : ControllerBase
 
         var pending = await _context.Objectives
             .Where(o => o.EmployeeCode == employeeCode && o.Status == ObjectiveStatus.PendingApproval)
+            .InCurrentSets(_context)
             .ToListAsync();
 
         if (pending.Count == 0)
@@ -240,7 +279,7 @@ public class ObjectivesController : ControllerBase
         }
 
         await _context.SaveChangesAsync();
-        _emails.Notify(PerformanceEmailKind.ObjectivesApproved, employeeCode, managerCode, Titles(pending));
+        _emails.Notify(PerformanceEmailKind.ObjectivesApproved, employeeCode, managerCode, Titles(pending), version: VersionOf(pending));
         return Ok();
     }
 
@@ -258,6 +297,7 @@ public class ObjectivesController : ControllerBase
 
         var pending = await _context.Objectives
             .Where(o => o.EmployeeCode == employeeCode && o.Status == ObjectiveStatus.PendingApproval)
+            .InCurrentSets(_context)
             .ToListAsync();
 
         if (pending.Count == 0)
@@ -283,7 +323,7 @@ public class ObjectivesController : ControllerBase
         }
 
         await _context.SaveChangesAsync();
-        _emails.Notify(PerformanceEmailKind.ObjectivesRejected, employeeCode, managerCode, Titles(pending), dto.Reason.Trim());
+        _emails.Notify(PerformanceEmailKind.ObjectivesRejected, employeeCode, managerCode, Titles(pending), dto.Reason.Trim(), VersionOf(pending));
         return Ok();
     }
 

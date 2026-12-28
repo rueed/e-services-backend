@@ -199,8 +199,26 @@ public static class DbSeeder
         // Obj(title, description, start, end): start and end are days from today.
         // The first number in every step is "days ago", so History always looks recent.
         static Goal Obj(string title, string description, int start, int end) => new(title, description, start, end);
+
+        // every demo objective belongs to the performance year that contains today
+        // (the AddPerformanceYears migration already creates 2026 when there was data)
+        var today = DateTime.Today;
+        var year = db.PerformanceYears.FirstOrDefault(y => y.StartDate <= today && y.EndDate >= today);
+        if (year == null)
+        {
+            year = new PerformanceYear
+            {
+                Name = today.Year.ToString(),
+                StartDate = new DateTime(today.Year, 1, 1),
+                EndDate = new DateTime(today.Year, 12, 31),
+                CreatedAt = DateTime.UtcNow,
+            };
+            db.PerformanceYears.Add(year);
+            db.SaveChanges();
+        }
+
         Batch New(User employee, User manager, double daysAgo, params Goal[] goals) =>
-            new(db, employee, manager, daysAgo, goals);
+            new(db, employee, manager, daysAgo, goals, year.Id);
 
         // --- drafts (nothing sent yet) ---
         New(dana, eng, 2,
@@ -319,7 +337,7 @@ public static class DbSeeder
             .ReEvaluate(7, "The warehouse loads only 3 of the 4 systems so far.", 3, 4, 4)
             .RequestReview(2, "The fourth system went live last week. Could you look again?");
 
-        // --- second re-evaluation, waiting for the employee again ---
+        // --- asked for review, the manager replied (rating stays), waiting for the employee again ---
         New(fadi, eng, 62,
             Obj("Release the Android app", "Published in the store with a 4+ rating.", -58, 8),
             Obj("Reduce app crashes", "Crash-free sessions above 99%.", -55, 12),
@@ -328,20 +346,20 @@ public static class DbSeeder
             .Submit(59).Approve(56).SelfRate(16, 5, 5, 4, 4)
             .ReEvaluate(12, "The app is out, but crashes are still high.", 4, 2, 3, 4)
             .RequestReview(9, "Crashes dropped to 0.8% after the last update.")
-            .ReEvaluate(1, "Thanks, I raised the crash rating. Offline mode is still missing two screens.", 4, 4, 3, 4);
+            .Reply(1, "Thanks, good progress on crashes. The ratings are final, but I noted it for next period.");
 
         // --- finished ---
         New(noor, eng, 70,
             Obj("Build the reports module", "Deliver 5 reports with export to Excel.", -60, 20),
             Obj("Reduce API response time", "Bring average response under 300ms.", -30, 45),
             Obj("Write unit tests", "Cover the services with 70% tests.", -20, 60))
-            .Submit(65).Approve(60).SelfRate(10, 5, 4, 4).ApproveRatings(7);
+            .Submit(65).Approve(60).SelfRate(10, 5, 4, 4).ApproveRatings(7).SignOff(6);
 
         New(eng, ceo, 60,
             Obj("Grow engineering headcount", "Hire 3 engineers this quarter.", -55, 10),
             Obj("Cut deployment time", "Get deploys under 10 minutes.", -50, 15),
             Obj("Run quarterly 1:1s", "Meet every report at least monthly.", -45, 20))
-            .Submit(55).Approve(50).SelfRate(12, 5, 4, 4).ApproveRatings(9);
+            .Submit(55).Approve(50).SelfRate(12, 5, 4, 4).ApproveRatings(9).SignOff(8);
 
         New(yazan, mkt, 55,
             Obj("Competitor analysis report", "Survey the top 5 competitors.", -50, 10),
@@ -358,7 +376,8 @@ public static class DbSeeder
             .Submit(62).Approve(58).SelfRate(14, 5, 4, 5)
             .ReEvaluate(11, "I counted 18 articles, not 24.", 3, 4, 5)
             .RequestReview(8, "6 more were published on the partner site, links are in the report.")
-            .ApproveRatings(5);
+            .Reply(6, "I saw the partner articles. The rating stays as it is, but I added them to your record.")
+            .SignOff(5);
 
         New(basel, mkt, 100,
             Obj("Reach the first page for 20 keywords", "Starting from 6 keywords.", -85, -10),
@@ -370,7 +389,7 @@ public static class DbSeeder
             .SelfRate(25, 3, 4, 3, 2, 3)
             .ReEvaluate(21, "Only 8 keywords reached the first page and one workshop was held.", 1, 4, 2, 1, 2)
             .RequestReview(18, "The second workshop was moved by the content team, not by me.")
-            .ReEvaluate(14, "Fair point about the workshop. The other ratings stay.", 1, 4, 2, 1, 3)
+            .Reply(14, "Fair point about the workshop, I noted it. The ratings are final.")
             .SignOff(10);
 
         // --- accounts that can no longer log in, but keep their data ---
@@ -378,7 +397,7 @@ public static class DbSeeder
             Obj("Maintain the old website", "Monthly updates.", -110, -30),
             Obj("Archive old projects", "Move them to cold storage.", -110, -40),
             Obj("Hand over the documentation", "Reviewed by the team.", -100, -20))
-            .Submit(115).Approve(112).SelfRate(40, 3, 3, 4).ApproveRatings(36);
+            .Submit(115).Approve(112).SelfRate(40, 3, 3, 4).ApproveRatings(36).SignOff(35);
 
         New(deleted, mkt, 90,
             Obj("Plan the summer campaign", "Ready two months before launch.", -80, 0),
@@ -611,7 +630,7 @@ public static class DbSeeder
         private readonly List<Objective> _objectives;
         private readonly DateTime _now = DateTime.UtcNow;
 
-        public Batch(AppDbContext db, User employee, User manager, double daysAgo, Goal[] goals)
+        public Batch(AppDbContext db, User employee, User manager, double daysAgo, Goal[] goals, int yearId)
         {
             _db = db;
             _employee = employee;
@@ -621,6 +640,8 @@ public static class DbSeeder
             _objectives = goals.Select(g => new Objective
             {
                 EmployeeCode = employee.EmployeeCode,
+                PerformanceYearId = yearId,
+                Version = 1,
                 Title = g.Title,
                 Description = g.Description,
                 StartDate = _now.Date.AddDays(g.Start),
@@ -663,9 +684,12 @@ public static class DbSeeder
                 (o, i) => o.SelfRating = ratings[i]);
         }
 
-        // the manager accepts the employee's own ratings
-        public Batch ApproveRatings(double daysAgo) =>
-            Evaluate(EvaluationStatus.PendingManagerReview, EvaluationStatus.Resolved,
+        // the manager accepts the employee's own ratings; the employee still signs off.
+        // The manager decides once: after ApproveRatings or ReEvaluate the rating is final.
+        public Batch ApproveRatings(double daysAgo)
+        {
+            Require(_objectives.All(o => o.ManagerRating == null));
+            return Evaluate(EvaluationStatus.PendingManagerReview, EvaluationStatus.AwaitingEmployeeResponse,
                 HistoryAction.ManagerApproved, _manager, daysAgo, _ => null,
                 (o, _) =>
                 {
@@ -673,10 +697,11 @@ public static class DbSeeder
                     o.ManagerAccepted = true;
                     o.ManagerComment = null;
                 });
+        }
 
         public Batch ReEvaluate(double daysAgo, string comment, params int[] ratings)
         {
-            Require(Valid(ratings));
+            Require(Valid(ratings) && _objectives.All(o => o.ManagerRating == null));
             return Evaluate(EvaluationStatus.PendingManagerReview, EvaluationStatus.AwaitingEmployeeResponse,
                 HistoryAction.ManagerReEvaluated, _manager, daysAgo, _ => comment,
                 (o, i) =>
@@ -685,6 +710,15 @@ public static class DbSeeder
                     o.ManagerAccepted = false;
                     o.ManagerComment = comment;
                 });
+        }
+
+        // the manager answers a review request; the final rating does not change
+        public Batch Reply(double daysAgo, string message)
+        {
+            Require(_objectives.All(o => o.ManagerRating != null));
+            return Evaluate(EvaluationStatus.PendingManagerReview, EvaluationStatus.AwaitingEmployeeResponse,
+                HistoryAction.ManagerReplied, _manager, daysAgo, _ => message,
+                (o, _) => o.ManagerReply = message);
         }
 
         public Batch SignOff(double daysAgo) =>

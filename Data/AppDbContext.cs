@@ -45,6 +45,7 @@ public class AppDbContext : DbContext
     // Ruaa: Objectives (with their ratings) and their history
     public DbSet<Objective> Objectives { get; set; }
     public DbSet<HistoryEntry> HistoryEntries { get; set; }
+    public DbSet<PerformanceYear> PerformanceYears => Set<PerformanceYear>();
 
     // Jana: Users, Departments, Roles, Permissions
     public DbSet<User> Users => Set<User>();
@@ -264,6 +265,20 @@ modelBuilder.Entity<OvertimeRequest>()
             entity.HasOne(o => o.ReviewedBy).WithMany()
                   .HasForeignKey(o => o.ReviewedByEmployeeCode).HasPrincipalKey(u => u.EmployeeCode)
                   .OnDelete(DeleteBehavior.Restrict);
+            // a year that has objectives cannot be deleted
+            entity.HasOne(o => o.PerformanceYear).WithMany()
+                  .HasForeignKey(o => o.PerformanceYearId)
+                  .OnDelete(DeleteBehavior.Restrict);
+            entity.Property(o => o.Version).HasDefaultValue(1);
+            entity.HasIndex(o => new { o.EmployeeCode, o.PerformanceYearId, o.Version });
+        });
+
+        modelBuilder.Entity<PerformanceYear>(entity =>
+        {
+            entity.Property(y => y.Name).IsRequired().HasMaxLength(50);
+            entity.HasIndex(y => y.Name).IsUnique();
+            entity.Property(y => y.StartDate).HasColumnType("date");
+            entity.Property(y => y.EndDate).HasColumnType("date");
         });
 
         modelBuilder.Entity<HistoryEntry>(entity =>

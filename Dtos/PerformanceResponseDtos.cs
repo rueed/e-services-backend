@@ -11,6 +11,9 @@ public class ObjectiveDto
     public int Id { get; set; }
     public string EmployeeCode { get; set; } = string.Empty;
     public int UserId { get; set; }
+    public int PerformanceYearId { get; set; }
+    public string YearName { get; set; } = string.Empty;
+    public int Version { get; set; }
     public string Title { get; set; } = string.Empty;
     public string Description { get; set; } = string.Empty;
     public DateTime StartDate { get; set; }
@@ -27,6 +30,7 @@ public class ObjectiveDto
     public bool? ManagerAccepted { get; set; }
     public string? ManagerComment { get; set; }
     public string? EmployeeReviewMessage { get; set; }
+    public string? ManagerReply { get; set; }
     public EvaluationStatus EvaluationStatus { get; set; }
 
     // Used inside EF queries, so it runs as one SQL statement with the Users join.
@@ -35,6 +39,9 @@ public class ObjectiveDto
         Id = o.Id,
         EmployeeCode = o.EmployeeCode,
         UserId = o.User!.Id,
+        PerformanceYearId = o.PerformanceYearId,
+        YearName = o.PerformanceYear!.Name,
+        Version = o.Version,
         Title = o.Title,
         Description = o.Description,
         StartDate = o.StartDate,
@@ -51,6 +58,7 @@ public class ObjectiveDto
         ManagerAccepted = o.ManagerAccepted,
         ManagerComment = o.ManagerComment,
         EmployeeReviewMessage = o.EmployeeReviewMessage,
+        ManagerReply = o.ManagerReply,
         EvaluationStatus = o.EvaluationStatus,
     };
 }

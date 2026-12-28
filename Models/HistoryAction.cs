@@ -10,5 +10,6 @@ public enum HistoryAction
     ManagerApproved,
     ManagerReEvaluated,
     EmployeeSignedOff,
-    EmployeeRequestedReview
+    EmployeeRequestedReview,
+    ManagerReplied // the manager answered a review request; the rating did not change
 }

@@ -65,6 +65,7 @@ public class HrController : ControllerBase
 
         var list = await _context.Objectives
             .Where(o => o.User!.IsActive && !adminCodes.Contains(o.EmployeeCode))
+            .InCurrentSets(_context)
             .OrderByDescending(o => o.CreatedAt)
             .Select(ObjectiveDto.Projection)
             .ToListAsync();

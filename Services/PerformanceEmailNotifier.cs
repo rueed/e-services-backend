@@ -20,10 +20,12 @@ public enum PerformanceEmailKind
     ObjectivesRejected,
     RatingsAccepted,
     RatingsReEvaluated,
+    ManagerReplied,
 }
 
-// One objective in an email, with an optional detail such as "4/5".
-public sealed record PerformanceEmailItem(string Title, string? Detail = null);
+// One objective in an email, with an optional detail such as "4/5". Submission emails also
+// carry the description and the period ("1 Jan 2027 – 30 Jun 2027").
+public sealed record PerformanceEmailItem(string Title, string? Detail = null, string? Description = null, string? Period = null);
 
 // Sends the Performance emails in the background.
 //
@@ -42,7 +44,9 @@ public sealed class PerformanceEmailNotifier(
     IConfiguration configuration,
     ILogger<PerformanceEmailNotifier> logger) : BackgroundService
 {
-    private sealed record Key(PerformanceEmailKind Kind, string EmployeeCode, string ActorCode);
+    // Version: which version of the objectives (Settings > Year Setup, "Revise"); different
+    // versions are never merged into one email.
+    private sealed record Key(PerformanceEmailKind Kind, string EmployeeCode, string ActorCode, int Version);
 
     private sealed class Pending
     {
@@ -60,15 +64,16 @@ public sealed class PerformanceEmailNotifier(
         TimeSpan.FromSeconds(Math.Clamp(configuration.GetValue("PerformanceEmails:BatchWindowSeconds", 5), 1, 60));
 
     // employeeCode: whose objectives / evaluation this is. actorCode: who did the action.
+    // version: the objectives' version; from 2 on, the subject says "version 2 of ...".
     public void Notify(PerformanceEmailKind kind, string employeeCode, string actorCode,
-        IEnumerable<PerformanceEmailItem> items, string? note = null)
+        IEnumerable<PerformanceEmailItem> items, string? note = null, int version = 1)
     {
         try
         {
             if (!Enabled) return;
             lock (_gate)
             {
-                var key = new Key(kind, employeeCode, actorCode);
+                var key = new Key(kind, employeeCode, actorCode, Math.Max(version, 1));
                 if (!_pending.TryGetValue(key, out var pending))
                     _pending[key] = pending = new Pending { FirstAt = DateTime.UtcNow };
                 pending.Items.AddRange(items);
@@ -146,7 +151,7 @@ public sealed class PerformanceEmailNotifier(
             ? (other == null ? null : otherCode, other?.Email, other is { IsActive: true, IsDeleted: false }, other?.FullName, employee.FullName)
             : (key.EmployeeCode, employee.Email, employee is { IsActive: true, IsDeleted: false }, employee.FullName, other?.FullName ?? "Your manager");
 
-        var (subject, body) = Compose(key.Kind, recipientName ?? "", actorName, pending.Items, pending.Note);
+        var (subject, body, html) = Compose(key.Kind, recipientName ?? "", actorName, pending.Items, pending.Note, key.Version);
 
         if (string.IsNullOrWhiteSpace(recipientEmail) || !recipientActive)
         {
@@ -158,7 +163,7 @@ public sealed class PerformanceEmailNotifier(
             return;
         }
 
-        var result = await emailService.SendAsync(recipientEmail, subject, body, "Performance " + key.Kind, cancellationToken);
+        var result = await emailService.SendAsync(recipientEmail, subject, body, "Performance " + key.Kind, cancellationToken, html);
         await WriteLogAsync(db, key.Kind, recipientCode, recipientEmail, subject, result);
     }
 
@@ -191,11 +196,12 @@ public sealed class PerformanceEmailNotifier(
 
     private static string Truncate(string value, int max) => value.Length <= max ? value : value[..max];
 
-    private (string Subject, string Body) Compose(PerformanceEmailKind kind, string recipientName, string actor,
-        List<PerformanceEmailItem> items, string? note)
+    private (string Subject, string Body, string Html) Compose(PerformanceEmailKind kind, string recipientName, string actor,
+        List<PerformanceEmailItem> items, string? note, int version = 1)
     {
         var count = items.Count;
-        var objectives = count == 1 ? "1 objective" : $"{count} objectives";
+        // version 1 reads as before; from version 2 the line names the version too
+        var objectives = (count == 1 ? "1 objective" : $"{count} objectives") + (version > 1 ? $" (version {version})" : "");
         var (subject, line, noteLabel, page) = kind switch
         {
             PerformanceEmailKind.ObjectivesSubmitted => ($"{actor} submitted {objectives} for your approval",
@@ -204,8 +210,8 @@ public sealed class PerformanceEmailNotifier(
                 $"{actor} updated and resubmitted {objectives} that you had rejected:", null, "/performance/my-team"),
             PerformanceEmailKind.SelfRated => ($"{actor} rated their objectives",
                 $"{actor} sent you their self-ratings for {objectives}:", null, "/performance/team-evaluations"),
-            PerformanceEmailKind.SignedOff => ($"{actor} signed off on your re-evaluation",
-                $"{actor} accepted your re-evaluation of {objectives}. Their evaluation is complete:", null, "/performance/team-evaluations"),
+            PerformanceEmailKind.SignedOff => ($"{actor} signed off on their evaluation",
+                $"{actor} signed off on the final ratings for {objectives}. Their evaluation is complete:", null, "/performance/team-evaluations"),
             PerformanceEmailKind.ReviewRequested => ($"{actor} asked you to review their ratings again",
                 $"{actor} asked you to look again at your ratings for {objectives}:", "Their message", "/performance/team-evaluations"),
             PerformanceEmailKind.ObjectivesApproved => ("Your objectives were approved",
@@ -213,11 +219,30 @@ public sealed class PerformanceEmailNotifier(
             PerformanceEmailKind.ObjectivesRejected => ("Your objectives need changes",
                 $"{actor} rejected your {objectives}. Please update them and submit again:", "Reason", "/performance/objectives"),
             PerformanceEmailKind.RatingsAccepted => ("Your manager accepted your ratings",
-                $"{actor} accepted your self-ratings for {objectives}. Your evaluation is complete:", null, "/performance/evaluations"),
+                $"{actor} accepted your self-ratings for {objectives}. The ratings are now final. Please sign off, or ask for another review if you have a question:", null, "/performance/evaluations"),
             PerformanceEmailKind.RatingsReEvaluated => ("Your manager re-evaluated your ratings",
-                $"{actor} changed the ratings for {objectives}. Please sign off or ask for another review:", "Manager's comment", "/performance/evaluations"),
+                $"{actor} changed the ratings for {objectives}. The new ratings are final. Please sign off, or ask for another review if you have a question:", "Manager's comment", "/performance/evaluations"),
+            PerformanceEmailKind.ManagerReplied => ("Your manager replied to your review request",
+                $"{actor} replied to your review request. The ratings for {objectives} are final and stay the same. Please sign off or ask for another review:", "Manager's reply", "/performance/evaluations"),
             _ => ("E-Services update", "There is an update on your performance record:", null, "/performance"),
         };
+
+        // version 2+: the subject says which version, so the manager / employee sees it in the inbox
+        if (version > 1)
+            subject = kind switch
+            {
+                PerformanceEmailKind.ObjectivesSubmitted => $"{actor} submitted version {version} of their objectives for your approval",
+                PerformanceEmailKind.ObjectivesResubmitted => $"{actor} resubmitted version {version} of their objectives for your approval",
+                PerformanceEmailKind.SelfRated => $"{actor} rated version {version} of their objectives",
+                PerformanceEmailKind.SignedOff => $"{actor} signed off on the evaluation of version {version} of their objectives",
+                PerformanceEmailKind.ReviewRequested => $"{actor} asked you to review their ratings for version {version} of their objectives again",
+                PerformanceEmailKind.ObjectivesApproved => $"Version {version} of your objectives was approved",
+                PerformanceEmailKind.ObjectivesRejected => $"Version {version} of your objectives needs changes",
+                PerformanceEmailKind.RatingsAccepted => $"Your manager accepted your ratings for version {version} of your objectives",
+                PerformanceEmailKind.RatingsReEvaluated => $"Your manager re-evaluated your ratings for version {version} of your objectives",
+                PerformanceEmailKind.ManagerReplied => $"Your manager replied to your review request on version {version} of your objectives",
+                _ => subject,
+            };
 
         var body = new StringBuilder();
         body.AppendLine($"Hi {recipientName},").AppendLine().AppendLine(line);
@@ -227,10 +252,14 @@ public sealed class PerformanceEmailNotifier(
             body.AppendLine().AppendLine($"{noteLabel}: {note}");
 
         var appUrl = configuration["PerformanceEmails:AppUrl"]?.TrimEnd('/');
-        body.AppendLine().AppendLine(string.IsNullOrWhiteSpace(appUrl)
+        var link = string.IsNullOrWhiteSpace(appUrl) ? null : appUrl + page;
+        body.AppendLine().AppendLine(link == null
             ? "Open E-Services (Performance) to see the details."
-            : $"Open E-Services to see the details: {appUrl}{page}");
+            : $"Open E-Services to see the details: {link}");
         body.AppendLine().AppendLine("E-Services Team");
-        return (subject, body.ToString());
+
+        var html = PerformanceEmailTemplate.Render(subject, recipientName, line, items,
+            noteLabel, note, link, version);
+        return (subject, body.ToString(), html);
     }
 }

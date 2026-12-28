@@ -36,16 +36,17 @@ public class EmailService
             """, "Password setup", tokenId?.ToString(), stoppingToken);
     }
 
-    // A plain-text notification email (Performance objectives / evaluations).
-    // Never throws for SMTP problems: returns false and logs instead, so the caller's
-    // action is never affected by email delivery.
+    // A notification email (Performance objectives / evaluations): plain text, plus an HTML
+    // version when htmlBody is given (sent as multipart/alternative, so a client that can't
+    // show HTML shows the text). Never throws for SMTP problems: returns a failure and logs
+    // instead, so the caller's action is never affected by email delivery.
     public Task<EmailSendResult> SendAsync(string receiverEmail, string subject, string body, string purpose,
-        CancellationToken stoppingToken = default) =>
-        DeliverAsync(receiverEmail, subject, body, purpose, null, stoppingToken);
+        CancellationToken stoppingToken = default, string? htmlBody = null) =>
+        DeliverAsync(receiverEmail, subject, body, purpose, null, stoppingToken, htmlBody);
 
     // Shared SMTP delivery. Logs never contain addresses or server responses.
     private async Task<EmailSendResult> DeliverAsync(string receiverEmail, string subject, string body, string purpose,
-        string? recordId, CancellationToken stoppingToken)
+        string? recordId, CancellationToken stoppingToken, string? htmlBody = null)
     {
         var smtpHost = _configuration["EmailSettings:SmtpHost"];
         var senderEmail = _configuration["EmailSettings:SenderEmail"];
@@ -72,7 +73,9 @@ public class EmailService
         message.From.Add(new MailboxAddress("E-Services", sender.Address));
         message.To.Add(recipient);
         message.Subject = subject;
-        message.Body = new TextPart("plain") { Text = body };
+        message.Body = htmlBody == null
+            ? new TextPart("plain") { Text = body }
+            : new BodyBuilder { TextBody = body, HtmlBody = htmlBody }.ToMessageBody();
 
         using var smtpClient = new SmtpClient();
 

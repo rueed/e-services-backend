@@ -82,6 +82,8 @@ public class HistoryController : ControllerBase
             {
                 h.Id, h.CreatedAt, h.Action, h.ObjectiveTitle, h.Note, h.ActorEmployeeCode,
                 ActorName = h.Actor!.FullName,
+                YearName = h.Objective == null ? null : h.Objective.PerformanceYear!.Name,
+                Version = h.Objective == null ? (int?)null : h.Objective.Version,
             })
             .ToListAsync();
 
@@ -95,6 +97,8 @@ public class HistoryController : ControllerBase
             ActorName = string.IsNullOrEmpty(e.ActorName) ? "Unknown" : e.ActorName,
             ActorIsSelf = e.ActorEmployeeCode == employeeCode,
             Note = e.Note,
+            YearName = e.YearName,
+            Version = e.Version,
         }).ToList();
     }
 }

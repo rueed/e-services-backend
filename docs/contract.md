@@ -182,8 +182,12 @@ Seeded in Development when the `Users` table is empty. Password for all: `Demo@1
 | ManagerAccepted | bool? | true if the manager accepted the self rating |
 | ManagerComment | string? | required when the manager changes the rating |
 | EmployeeReviewMessage | string? | message sent with a review request |
+| ManagerReply | string? | the manager's latest reply to a review request, once the rating is final |
 | EvaluationStatus | enum EvaluationStatus | section 7 |
 | CreatedAt, UpdatedAt | datetime (UTC) | |
+
+### PerformanceYear
+`Id`, `Name` (unique, e.g. "2027"), `StartDate`, `EndDate` (date only, inclusive), `CreatedAt`. Set up by HR in Performance › Settings › Year Setup. Years never overlap; the year that contains today is the current one. Objectives have `PerformanceYearId` (FK, Restrict: a year with objectives cannot be deleted) and `Version` (1 or 2).
 
 ### HistoryEntry
 `Id`, `EmployeeCode` (objective owner), `ObjectiveId`, `ObjectiveTitle` (snapshot), `Action`, `ActorEmployeeCode`, `Note`, `CreatedAt`.
@@ -226,7 +230,10 @@ Draft -> PendingApproval -> Approved
             Rejected (employee edits, then resubmits)
 ```
 
-- Employees submit drafts together, at least **3** at once, and only one time. After that they cannot create new objectives.
+- Employees submit drafts together, at least **3** at once, and only one time per version. After that they cannot create new objectives in that version.
+- Objectives belong to the current performance year. Without a year that contains today, employees cannot write objectives and the objective lists are empty.
+- Inside a year there is **no limit on versions**. Once the latest version is approved, the employee can **Revise** (until the year's end date), also after its evaluation started: new objectives go into the next version, which is submitted, approved or rejected and evaluated from zero like any set. Earlier versions keep their ratings in the database and the history.
+- Every page and endpoint works on each employee's **current set**: their latest version in the current year (`ObjectiveCycle.InCurrentSets`).
 - Only `Draft` and `Rejected` objectives can be edited.
 - The manager approves or rejects **all** of an employee's pending objectives together. Rejecting requires a reason.
 - All rejected objectives are resubmitted together.
@@ -235,12 +242,17 @@ Draft -> PendingApproval -> Approved
 ### Evaluation status (per objective, only after `Approved`)
 
 ```
-NotRated --self rating--> PendingManagerReview --accept--> Resolved
-                            |            ^                    ^
-                   new rating + comment  | request review     | sign off
-                            v            |                    |
-                        AwaitingEmployeeResponse -------------+
+NotRated --self rating--> PendingManagerReview
+                            |          ^
+       first time: accept   |          | request review (no limit)
+       or new rating+comment|          |
+       later: reply only    v          |
+                        AwaitingEmployeeResponse --sign off--> Resolved
 ```
+
+- The manager decides once: accept the self rating or set a new one with a comment. After that `ManagerRating` is final and `/review` returns 400.
+- Either decision waits for the employee. Only the employee's sign-off reaches `Resolved`.
+- A later review request is answered with `/reply`: a message only (`ManagerReply`, history `ManagerReplied`). The rating and `ManagerAccepted` do not change.
 
 ## 8. Timesheet Rules
 
@@ -295,7 +307,12 @@ There is no delete endpoint.
 ### Objectives
 | Method | Route | Access | Purpose |
 |---|---|---|---|
-| GET | `/objectives/mine` | logged in | my objectives |
+| GET | `/objectives/mine` | logged in | my current set (latest version in the current year) |
+| GET | `/objectives/cycle` | logged in | `{ year, version, canRevise }` |
+| GET | `/performance-years` | Admin | years with `isCurrent` and `objectiveCount` |
+| POST | `/performance-years` | Admin | `{ name, startDate, endDate }`; no overlaps, unique name |
+| PUT | `/performance-years/{id}` | Admin | same body |
+| DELETE | `/performance-years/{id}` | Admin | only a year without objectives |
 | POST | `/objectives` | logged in | create a draft: `{ title, description, startDate, endDate }` |
 | PUT | `/objectives/{id}` | owner | edit, same body |
 | POST | `/objectives/submit-drafts` | logged in + submission permission | `{ ids: [] }` |
@@ -311,8 +328,9 @@ There is no delete endpoint.
 | GET | `/evaluations/team-rating-gap` | Manager | `{ averageGap, objectiveCount }`: average of \|self rating - manager rating\| over my active team's objectives that have both (`averageGap` is null when `objectiveCount` is 0) |
 | GET | `/evaluations/objectives/pending-evaluation` | logged in | my approved objectives with no self rating: `{ count, items }` |
 | PUT | `/evaluations/objectives/{id}/self` | owner | `{ rating }` |
-| PUT | `/evaluations/objectives/{id}/review` | Manager | no `rating` accepts the self rating; `{ rating, comment }` changes it |
-| PUT | `/evaluations/objectives/{id}/signoff` | owner | accept the manager's rating |
+| PUT | `/evaluations/objectives/{id}/review` | Manager | first decision only: no `rating` accepts the self rating; `{ rating, comment }` changes it. 400 once `ManagerRating` is set |
+| PUT | `/evaluations/objectives/{id}/reply` | Manager | `{ message }`, after a review request on a final rating; the rating stays |
+| PUT | `/evaluations/objectives/{id}/signoff` | owner | accept the manager's final rating |
 | PUT | `/evaluations/objectives/{id}/request-review` | owner | `{ message }` |
 
 ### History
