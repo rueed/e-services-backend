@@ -11,7 +11,7 @@ namespace PerformanceApi.Controllers;
 // Settings > Year Setup (HR only). A year is a start and end date; the year whose dates
 // contain today is the current one, so years may not overlap. A year that already has
 // objectives cannot be deleted. Settings > Assessment Setup sets the year's two evaluation
-// windows (PUT {id}/assessment-windows); they always stay inside the year's dates.
+// windows (PUT {id}/assessment-windows); they may lie before, during or after the year's dates.
 // The rules that use them are in EvaluationWindows.
 [ApiController]
 [Route("api/performance-years")]
@@ -63,10 +63,6 @@ public class PerformanceYearsController(AppDbContext context) : ControllerBase
         if (year == null) return NotFound(new { title = "Year not found" });
 
         var problem = await ValidateAsync(dto, id);
-        // the assessment windows must still fit inside the new dates
-        problem ??= EvaluationWindows.ValidateWindows(dto.StartDate.Date, dto.EndDate.Date,
-            year.SelfAssessmentStart, year.SelfAssessmentEnd, year.ManagerAssessmentStart, year.ManagerAssessmentEnd) is { } windows
-            ? $"{windows}. Change the assessment windows first (Assessment Setup)." : null;
         if (problem != null) return BadRequest(new { title = problem });
 
         year.Name = dto.Name.Trim();
@@ -83,7 +79,7 @@ public class PerformanceYearsController(AppDbContext context) : ControllerBase
         var year = await context.PerformanceYears.FindAsync(id);
         if (year == null) return NotFound(new { title = "Year not found" });
 
-        var problem = EvaluationWindows.ValidateWindows(year, dto);
+        var problem = EvaluationWindows.ValidateWindows(dto);
         if (problem != null) return BadRequest(new { title = problem });
         if (dto.SelfAssessmentStart == null && await context.Objectives.AnyAsync(o => o.PerformanceYearId == id && o.SelfRatingMissed))
             return BadRequest(new { title = "Managers already rated objectives after a missed self-assessment deadline in this year, so the windows can't be removed" });

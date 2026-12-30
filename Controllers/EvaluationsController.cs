@@ -26,16 +26,51 @@ public class EvaluationsController : ControllerBase
     // The rating actions arrive as one request per objective (the frontend sends the whole
     // batch in parallel); the notifier merges them into one email per batch.
     //
-    // Every action works on the employee's latest objective version in the current year
-    // (InCurrentSets). When HR set the year's windows (EvaluationWindows), self-rating is only
-    // possible inside the self window, and after it the manager can rate unrated objectives alone.
+    // Every action works on the employee's latest objective version in the evaluation year
+    // (ObjectiveCycle.EvaluationYearAsync: the year whose self-assessment window opened most
+    // recently, also after that year's end; else the calendar year). When HR set the year's
+    // windows (EvaluationWindows), self-rating is only possible inside the self window, and
+    // after it the manager can rate unrated objectives alone.
 
-    // GET api/evaluations/windows -> the current year and its windows (null when not set),
+    private async Task<int?> EvaluationYearIdAsync() => (await ObjectiveCycle.EvaluationYearAsync(_context))?.Id;
+
+    // GET api/evaluations/mine -> my objectives in the evaluation year (latest version).
+    // The Evaluations page uses this; the Objectives page stays on the calendar year.
+    [HttpGet("mine")]
+    public async Task<IActionResult> GetMine()
+    {
+        var employeeCode = await GetMyEmployeeCodeAsync();
+        if (employeeCode == null) return Unauthorized();
+        var list = await _context.Objectives
+            .Where(o => o.EmployeeCode == employeeCode)
+            .InEvaluationSets(_context, await EvaluationYearIdAsync())
+            .Select(ObjectiveDto.Projection)
+            .ToListAsync();
+        return Ok(list);
+    }
+
+    // GET api/evaluations/team (Manager) -> my active team's objectives in the evaluation year
+    [HttpGet("team")]
+    [Authorize(Policy = "Manager")]
+    public async Task<IActionResult> GetTeam()
+    {
+        var managerCode = await GetMyEmployeeCodeAsync();
+        if (managerCode == null) return Unauthorized();
+        var list = await _context.Objectives
+            .Where(o => o.User!.ManagerCode == managerCode && o.User.IsActive)
+            .InEvaluationSets(_context, await EvaluationYearIdAsync())
+            .OrderByDescending(o => o.CreatedAt)
+            .Select(ObjectiveDto.Projection)
+            .ToListAsync();
+        return Ok(list);
+    }
+
+    // GET api/evaluations/windows -> the evaluation year and its windows (null when not set),
     // for the banners on My Evaluations and Team Evaluations.
     [HttpGet("windows")]
     public async Task<IActionResult> GetWindows()
     {
-        var year = await ObjectiveCycle.CurrentYearAsync(_context);
+        var year = await ObjectiveCycle.EvaluationYearAsync(_context);
         return Ok(new
         {
             year = year == null ? null : new { year.Id, year.Name, year.StartDate, year.EndDate },
@@ -43,14 +78,14 @@ public class EvaluationsController : ControllerBase
         });
     }
 
-    // GET api/evaluations/summary (HR) -> company-wide deadline numbers for the current year,
+    // GET api/evaluations/summary (HR) -> company-wide deadline numbers for the evaluation year,
     // one count per employee. Counts the same people as the deadline emails, so managerOverdue
     // is the list HR was notified about.
     [HttpGet("summary")]
     [Authorize(Roles = AccountRoles.Admin)]
     public async Task<IActionResult> GetSummary()
     {
-        var year = await ObjectiveCycle.CurrentYearAsync(_context);
+        var year = await ObjectiveCycle.EvaluationYearAsync(_context);
         var today = ObjectiveCycle.Today;
         var windows = EvaluationWindows.Describe(year, today);
         var yearInfo = year == null ? null : new { year.Id, year.Name, year.StartDate, year.EndDate };
@@ -117,7 +152,7 @@ public class EvaluationsController : ControllerBase
         var gaps = await _context.Objectives
             .Where(o => o.User!.ManagerCode == managerCode && o.User.IsActive
                      && o.SelfRating != null && o.ManagerRating != null)
-            .InCurrentSets(_context)
+            .InEvaluationSets(_context, await EvaluationYearIdAsync())
             .Select(o => Math.Abs(o.SelfRating!.Value - o.ManagerRating!.Value))
             .ToListAsync();
 
@@ -139,7 +174,7 @@ public class EvaluationsController : ControllerBase
         var objective = await _context.Objectives
             .Include(o => o.PerformanceYear)
             .Where(o => o.Id == id && o.EmployeeCode == employeeCode)
-            .InCurrentSets(_context)
+            .InEvaluationSets(_context, await EvaluationYearIdAsync())
             .FirstOrDefaultAsync();
 
         if (objective == null)
@@ -188,7 +223,7 @@ public class EvaluationsController : ControllerBase
         if (employeeCode == null) return Unauthorized();
 
         // outside HR's self-assessment window there is nothing the employee can rate
-        var year = await ObjectiveCycle.CurrentYearAsync(_context);
+        var year = await ObjectiveCycle.EvaluationYearAsync(_context);
         if (EvaluationWindows.HasWindows(year) && !EvaluationWindows.SelfOpen(year, ObjectiveCycle.Today))
             return Ok(new { count = 0, items = Array.Empty<object>() });
 
@@ -196,7 +231,7 @@ public class EvaluationsController : ControllerBase
             .Where(o => o.EmployeeCode == employeeCode
                      && o.Status == ObjectiveStatus.Approved
                      && o.SelfRating == null)
-            .InCurrentSets(_context)
+            .InEvaluationSets(_context, await EvaluationYearIdAsync())
             .Select(o => new { o.Id, o.Title })
             .ToListAsync();
 
@@ -214,7 +249,7 @@ public class EvaluationsController : ControllerBase
         var objective = await _context.Objectives
             .Include(o => o.PerformanceYear)
             .Where(o => o.Id == id)
-            .InCurrentSets(_context)
+            .InEvaluationSets(_context, await EvaluationYearIdAsync())
             .FirstOrDefaultAsync();
         if (objective == null)
             return NotFound(new { title = "Objective not found" });
@@ -340,7 +375,7 @@ public class EvaluationsController : ControllerBase
 
         var objective = await _context.Objectives
             .Where(o => o.Id == id)
-            .InCurrentSets(_context)
+            .InEvaluationSets(_context, await EvaluationYearIdAsync())
             .FirstOrDefaultAsync();
         if (objective == null)
             return NotFound(new { title = "Objective not found" });
@@ -385,7 +420,7 @@ public class EvaluationsController : ControllerBase
 
         var objective = await _context.Objectives
             .Where(o => o.Id == id && o.EmployeeCode == employeeCode)
-            .InCurrentSets(_context)
+            .InEvaluationSets(_context, await EvaluationYearIdAsync())
             .FirstOrDefaultAsync();
 
         if (objective == null)
@@ -422,7 +457,7 @@ public class EvaluationsController : ControllerBase
 
         var objective = await _context.Objectives
             .Where(o => o.Id == id && o.EmployeeCode == employeeCode)
-            .InCurrentSets(_context)
+            .InEvaluationSets(_context, await EvaluationYearIdAsync())
             .FirstOrDefaultAsync();
 
         if (objective == null)

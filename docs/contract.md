@@ -191,7 +191,7 @@ Seeded in Development when the `Users` table is empty. Password for all: `Demo@1
 ### PerformanceYear
 `Id`, `Name` (unique, e.g. "2027"), `StartDate`, `EndDate` (date only, inclusive), `CreatedAt`. Set up by HR in Performance › Settings › Year Setup. Years never overlap; the year that contains today is the current one. Objectives have `PerformanceYearId` (FK, Restrict: a year with objectives cannot be deleted) and `Version` (1, 2, 3, … one per revision).
 
-Assessment windows (Performance › Settings › Assessment Setup): `SelfAssessmentStart`, `SelfAssessmentEnd`, `ManagerAssessmentStart`, `ManagerAssessmentEnd` (date only, inclusive, nullable). All four or none. Both windows lie inside the year; the manager window starts on or after the self window starts and ends on or after it ends. Changing the year's own dates is refused if a window would fall outside them.
+Assessment windows (Performance › Settings › Assessment Setup): `SelfAssessmentStart`, `SelfAssessmentEnd`, `ManagerAssessmentStart`, `ManagerAssessmentEnd` (date only, inclusive, nullable). All four or none. The windows are not tied to the year's own dates: they may start before, during or after the year's end (usually at or after it, since they rate the year's final version). The manager window starts on or after the self window starts and ends on or after it ends.
 
 ### EvaluationNotice
 `Id`, `PerformanceYearId` (FK, Cascade), `EmployeeCode`, `Kind` (`Self3`, `Self1`, `Manager3`, `Manager1`, `HrOverdue`, stored as text), `SentAt`. Unique `(PerformanceYearId, EmployeeCode, Kind)`: each deadline email is sent once. It is a send log only; there is no separate Assessment entity. The deadlines work on the Evaluation columns of Objectives, plus `Objective.SelfRatingMissed` (bool: the manager rated it alone after the self deadline).
@@ -236,8 +236,8 @@ Draft -> PendingApproval -> Approved
 
 - Employees submit drafts together, at least **3** at once, and only one time per version. After that they cannot create new objectives in that version.
 - Objectives belong to the current performance year. Without a year that contains today, employees cannot write objectives and the objective lists are empty.
-- Inside a year there is **no limit on versions**. Once the latest version is approved, the employee can **Revise** (until the year's end date), also after its evaluation started: new objectives go into the next version, which is submitted, approved or rejected and evaluated from zero like any set. Earlier versions keep their ratings in the database and the history.
-- Every page and endpoint works on each employee's **current set**: their latest version in the current year (`ObjectiveCycle.InCurrentSets`).
+- Inside a year there is **no limit on versions**. Once the latest version is approved, the employee can **Revise** (until the year's end date, and not once the year's self-assessment window has opened): new objectives go into the next version, which is submitted, approved or rejected and evaluated from zero like any set. Earlier versions keep their ratings in the database and the history.
+- The Objectives pages and endpoints work on each employee's **current set**: their latest version in the current (calendar) year (`ObjectiveCycle.InCurrentSets`). Evaluation works on the evaluation year instead (see Evaluation deadlines).
 - Only `Draft` and `Rejected` objectives can be edited.
 - The manager approves or rejects **all** of an employee's pending objectives together. Rejecting requires a reason.
 - All rejected objectives are resubmitted together.
@@ -260,7 +260,9 @@ NotRated --self rating--> PendingManagerReview
 
 ### Evaluation deadlines (`EvaluationWindows`)
 HR's windows on the year add deadlines to the Evaluation flow above. The flow itself does not change. A year without windows works as before: no limits, no deadline emails.
-- Every evaluation action works on the latest objective version in the current year (`InCurrentSets`): self, review, reply, sign-off, request-review and every list. An older version returns 404.
+- **Evaluation year** (`ObjectiveCycle.EvaluationYearAsync`): the year whose self-assessment window opened most recently. It becomes the evaluation year when its self window opens and stays so, also after its own end date, until the next year's self window opens. Before any self window opened it is the calendar year. So in January employees can write the new year's objectives on the Objectives page while rating last year's on the Evaluations page.
+- Every evaluation action works on the latest objective version in the evaluation year (`InEvaluationSets`): self, review, reply, sign-off, request-review and every list (`/evaluations/mine`, `/evaluations/team`, `windows`, `summary`, `team-rating-gap`). An older version or another year returns 404.
+- Revise stays blocked for a year once its self window opens.
 - Self-rating (`PUT /evaluations/objectives/{id}/self`) only inside the self window. Before it opens: 400 "The self-assessment opens on …". After it closes: 400 "The self-assessment deadline (…) has passed …".
 - After the self window closes, an approved objective still `NotRated` can be rated by the manager alone: `PUT …/review` with a rating (1–5, comment optional). It sets `SelfRatingMissed = true` and history `ManagerRatedAlone`, emails the employee (`RatedWithoutSelf`) and goes to `AwaitingEmployeeResponse`. From there: sign off, ask for review, reply, as usual. The pages show "Employee did not submit a self-assessment before the deadline."
 - The manager can review at any time, also before the manager window opens and after it closes (late). The manager window only sets the deadline for the reminders and the HR notice.
@@ -332,8 +334,10 @@ There is no delete endpoint.
 | PUT | `/performance-years/{id}` | Admin | same body |
 | DELETE | `/performance-years/{id}` | Admin | only a year without objectives |
 | PUT | `/performance-years/{id}/assessment-windows` | Admin | `{ selfAssessmentStart, selfAssessmentEnd, managerAssessmentStart, managerAssessmentEnd }`, all four or all null; can't be cleared once `missedCount` > 0 |
-| GET | `/evaluations/windows` | logged in | `{ year, windows }`; windows null when not set, else the 4 dates, `selfNotOpenYet`, `selfOpen`, `selfClosed`, `managerOpen`, `managerClosed`, `selfMissedMessage` |
-| GET | `/evaluations/summary` | Admin | current year, one count per employee: `{ year, windows, total, selfSubmitted, selfMissed, selfPending, waitingOnManager, managerOverdue, completed }` (counts only when windows are set). The same people as the deadline emails; `managerOverdue` is the HR-notice list |
+| GET | `/evaluations/mine` | logged in | my objectives in the evaluation year (latest version); used by My Evaluations |
+| GET | `/evaluations/team` | Manager | my active team's objectives in the evaluation year; used by Team Evaluations |
+| GET | `/evaluations/windows` | logged in | the evaluation year: `{ year, windows }`; windows null when not set, else the 4 dates, `selfNotOpenYet`, `selfOpen`, `selfClosed`, `managerOpen`, `managerClosed`, `selfMissedMessage` |
+| GET | `/evaluations/summary` | Admin | evaluation year, one count per employee: `{ year, windows, total, selfSubmitted, selfMissed, selfPending, waitingOnManager, managerOverdue, completed }` (counts only when windows are set). The same people as the deadline emails; `managerOverdue` is the HR-notice list |
 | POST | `/objectives` | logged in | create a draft: `{ title, description, startDate, endDate }` |
 | PUT | `/objectives/{id}` | owner | edit, same body |
 | POST | `/objectives/submit-drafts` | logged in + submission permission | `{ ids: [] }` |

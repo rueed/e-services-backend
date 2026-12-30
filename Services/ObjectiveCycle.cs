@@ -29,6 +29,32 @@ public static class ObjectiveCycle
     }
 
     // Objectives that belong to their employee's current set (runs as one SQL query).
+    // The year being evaluated (Evaluations pages and actions, deadline numbers): the year
+    // whose self-assessment window opened most recently. It stays the evaluation year after
+    // its own end date (the windows may lie after it), until the next year's self window
+    // opens. Before any year's self window opened: the calendar year, with no deadlines.
+    // The Objectives page always stays on the calendar year (CurrentYearAsync).
+    public static async Task<PerformanceYear?> EvaluationYearAsync(AppDbContext db)
+    {
+        var today = Today;
+        var opened = await db.PerformanceYears.AsNoTracking()
+            .Where(y => y.SelfAssessmentStart != null && y.SelfAssessmentEnd != null &&
+                        y.ManagerAssessmentStart != null && y.ManagerAssessmentEnd != null &&
+                        y.SelfAssessmentStart <= today)
+            .OrderByDescending(y => y.SelfAssessmentStart)
+            .FirstOrDefaultAsync();
+        return opened ?? await CurrentYearAsync(db);
+    }
+
+    // Each employee's latest objective version in the given year (the evaluation year);
+    // nothing when there is no year.
+    public static IQueryable<Objective> InEvaluationSets(this IQueryable<Objective> query, AppDbContext db, int? yearId) =>
+        query.Where(o =>
+            yearId != null && o.PerformanceYearId == yearId &&
+            o.Version == db.Objectives
+                .Where(x => x.EmployeeCode == o.EmployeeCode && x.PerformanceYearId == o.PerformanceYearId)
+                .Max(x => x.Version));
+
     public static IQueryable<Objective> InCurrentSets(this IQueryable<Objective> query, AppDbContext db)
     {
         var today = Today;

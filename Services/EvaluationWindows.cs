@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using Microsoft.EntityFrameworkCore;
 using PerformanceApi.Data;
 using PerformanceApi.Dtos;
@@ -6,8 +6,11 @@ using PerformanceApi.Models;
 
 namespace PerformanceApi.Services;
 
-// The deadlines on top of the Evaluation flow. HR sets two windows inside a PerformanceYear
+// The deadlines on top of the Evaluation flow. HR sets two windows on a PerformanceYear
 // (Settings > Assessment Setup): the employee's self-assessment window and the manager window.
+// They are not tied to the year's own dates: the assessment rates the year's final objective
+// version, so the windows usually lie at or after the year's end. Evaluation works on the
+// evaluation year (ObjectiveCycle.EvaluationYearAsync), not the calendar year.
 // - Self-rating (PUT evaluations/objectives/{id}/self) only inside the self window. Before it
 //   opens or after it closes the employee can't rate.
 // - After the self window closes, an objective the employee did not rate can be rated by the
@@ -60,8 +63,8 @@ public static class EvaluationWindows
     };
 
     // Settings > Assessment Setup: returns an error message, or null when the windows are fine.
-    // Also run when the year's own dates change, so the windows always stay inside the year.
-    public static string? ValidateWindows(DateTime yearStart, DateTime yearEnd,
+    // The windows may start before, during or after the year's own dates.
+    public static string? ValidateWindows(
         DateTime? selfStart, DateTime? selfEnd, DateTime? managerStart, DateTime? managerEnd)
     {
         var given = new[] { selfStart, selfEnd, managerStart, managerEnd }.Count(d => d != null);
@@ -71,17 +74,13 @@ public static class EvaluationWindows
         var (s1, e1, s2, e2) = (selfStart!.Value.Date, selfEnd!.Value.Date, managerStart!.Value.Date, managerEnd!.Value.Date);
         if (e1 < s1) return "The self-assessment window must end on or after its start date";
         if (e2 < s2) return "The manager window must end on or after its start date";
-        var inside = $"inside the year ({Day(yearStart)} – {Day(yearEnd)})";
-        if (s1 < yearStart.Date || e1 > yearEnd.Date) return $"The self-assessment window must be {inside}";
-        if (s2 < yearStart.Date || e2 > yearEnd.Date) return $"The manager window must be {inside}";
         if (s2 < s1) return "The manager window can't start before the self-assessment window";
         if (e2 < e1) return "The manager window must end on or after the self-assessment window ends";
         return null;
     }
 
-    public static string? ValidateWindows(PerformanceYear year, AssessmentWindowsDto dto) =>
-        ValidateWindows(year.StartDate, year.EndDate,
-            dto.SelfAssessmentStart, dto.SelfAssessmentEnd, dto.ManagerAssessmentStart, dto.ManagerAssessmentEnd);
+    public static string? ValidateWindows(AssessmentWindowsDto dto) =>
+        ValidateWindows(dto.SelfAssessmentStart, dto.SelfAssessmentEnd, dto.ManagerAssessmentStart, dto.ManagerAssessmentEnd);
 
     // One employee being evaluated in a year: their latest objective version, all approved.
     public sealed record Rated(int Id, string Title, int? Weight, int? SelfRating, int? ManagerRating);
