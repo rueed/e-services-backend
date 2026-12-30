@@ -50,6 +50,8 @@ builder.Services.AddHostedService(services => services.GetRequiredService<OtpEma
 // Objective / evaluation hand-off emails, sent in the background (see PerformanceEmailNotifier)
 builder.Services.AddSingleton<PerformanceEmailNotifier>();
 builder.Services.AddHostedService(services => services.GetRequiredService<PerformanceEmailNotifier>());
+// Evaluation deadline reminders and HR overdue notices (see EvaluationDeadlineWorker)
+builder.Services.AddHostedService<EvaluationDeadlineWorker>();
 builder.Services.AddScoped<OtpService>();
 builder.Services.AddHttpClient<RecaptchaService>(client =>
 {

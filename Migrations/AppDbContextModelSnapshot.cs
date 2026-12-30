@@ -280,55 +280,36 @@ namespace PerformanceApi.Migrations
                     b.ToTable("Departments");
                 });
 
-            modelBuilder.Entity("PerformanceApi.Models.EmailLog", b =>
+            modelBuilder.Entity("PerformanceApi.Models.EvaluationNotice", b =>
                 {
-                    b.Property<long>("Id")
+                    b.Property<int>("Id")
                         .ValueGeneratedOnAdd()
-                        .HasColumnType("bigint");
+                        .HasColumnType("int");
 
-                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
 
-                    b.Property<string>("ErrorMessage")
-                        .HasMaxLength(500)
-                        .HasColumnType("nvarchar(500)");
-
-                    b.Property<string>("RecipientEmail")
-                        .IsRequired()
-                        .HasMaxLength(200)
-                        .HasColumnType("nvarchar(200)");
-
-                    b.Property<string>("RecipientEmployeeCode")
-                        .HasMaxLength(50)
-                        .HasColumnType("nvarchar(50)");
-
-                    b.Property<string>("RelatedAction")
+                    b.Property<string>("EmployeeCode")
                         .IsRequired()
                         .HasMaxLength(50)
                         .HasColumnType("nvarchar(50)");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<int>("PerformanceYearId")
+                        .HasColumnType("int");
 
                     b.Property<DateTime>("SentAt")
                         .HasColumnType("datetime2");
 
-                    b.Property<string>("Status")
-                        .IsRequired()
-                        .HasMaxLength(10)
-                        .HasColumnType("nvarchar(10)");
-
-                    b.Property<string>("Subject")
-                        .IsRequired()
-                        .HasMaxLength(300)
-                        .HasColumnType("nvarchar(300)");
-
                     b.HasKey("Id");
 
-                    b.HasIndex("RecipientEmployeeCode");
+                    b.HasIndex("PerformanceYearId", "EmployeeCode", "Kind")
+                        .IsUnique();
 
-                    b.HasIndex("SentAt", "Id");
-
-                    b.ToTable("EmailLogs", t =>
-                        {
-                            t.HasCheckConstraint("CK_EmailLogs_Status", "[Status] IN ('Sent', 'Failed')");
-                        });
+                    b.ToTable("EvaluationNotices");
                 });
 
             modelBuilder.Entity("PerformanceApi.Models.HistoryEntry", b =>
@@ -432,6 +413,9 @@ namespace PerformanceApi.Migrations
                     b.Property<int?>("SelfRating")
                         .HasColumnType("int");
 
+                    b.Property<bool>("SelfRatingMissed")
+                        .HasColumnType("bit");
+
                     b.Property<DateTime>("StartDate")
                         .HasColumnType("datetime2");
 
@@ -450,6 +434,9 @@ namespace PerformanceApi.Migrations
                         .HasColumnType("int")
                         .HasDefaultValue(1);
 
+                    b.Property<int?>("Weight")
+                        .HasColumnType("int");
+
                     b.HasKey("Id");
 
                     b.HasIndex("PerformanceYearId");
@@ -458,7 +445,10 @@ namespace PerformanceApi.Migrations
 
                     b.HasIndex("EmployeeCode", "PerformanceYearId", "Version");
 
-                    b.ToTable("Objectives");
+                    b.ToTable("Objectives", t =>
+                        {
+                            t.HasCheckConstraint("CK_Objectives_Weight", "[Weight] IS NULL OR [Weight] BETWEEN 1 AND 100");
+                        });
                 });
 
             modelBuilder.Entity("PerformanceApi.Models.OvertimeHistoryEvent", b =>
@@ -645,10 +635,22 @@ namespace PerformanceApi.Migrations
                     b.Property<DateTime>("EndDate")
                         .HasColumnType("date");
 
+                    b.Property<DateTime?>("ManagerAssessmentEnd")
+                        .HasColumnType("date");
+
+                    b.Property<DateTime?>("ManagerAssessmentStart")
+                        .HasColumnType("date");
+
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasMaxLength(50)
                         .HasColumnType("nvarchar(50)");
+
+                    b.Property<DateTime?>("SelfAssessmentEnd")
+                        .HasColumnType("date");
+
+                    b.Property<DateTime?>("SelfAssessmentStart")
+                        .HasColumnType("date");
 
                     b.Property<DateTime>("StartDate")
                         .HasColumnType("date");
@@ -1071,15 +1073,13 @@ namespace PerformanceApi.Migrations
                         .IsRequired();
                 });
 
-            modelBuilder.Entity("PerformanceApi.Models.EmailLog", b =>
+            modelBuilder.Entity("PerformanceApi.Models.EvaluationNotice", b =>
                 {
-                    b.HasOne("PerformanceApi.Models.User", "Recipient")
+                    b.HasOne("PerformanceApi.Models.PerformanceYear", null)
                         .WithMany()
-                        .HasForeignKey("RecipientEmployeeCode")
-                        .HasPrincipalKey("EmployeeCode")
-                        .OnDelete(DeleteBehavior.Restrict);
-
-                    b.Navigation("Recipient");
+                        .HasForeignKey("PerformanceYearId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("PerformanceApi.Models.HistoryEntry", b =>

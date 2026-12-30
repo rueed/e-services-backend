@@ -21,6 +21,12 @@ public enum PerformanceEmailKind
     RatingsAccepted,
     RatingsReEvaluated,
     ManagerReplied,
+    RatedWithoutSelf,           // the employee missed the self deadline; the manager rated alone
+
+    // Evaluation deadlines (EvaluationDeadlineWorker), sent with NotifyRecipient
+    EvaluationSelfReminder,     // to the employee: the self-assessment window closes soon
+    EvaluationManagerReminder,  // to the manager: the manager window closes soon (one email for the team)
+    EvaluationOverdueHr,        // to HR: the manager window closed with ratings still missing
 }
 
 // One objective in an email, with an optional detail such as "4/5". Submission emails also
@@ -46,7 +52,9 @@ public sealed class PerformanceEmailNotifier(
 {
     // Version: which version of the objectives (Settings > Year Setup, "Revise"); different
     // versions are never merged into one email.
-    private sealed record Key(PerformanceEmailKind Kind, string EmployeeCode, string ActorCode, int Version);
+    // Recipient: set by NotifyRecipient (the email goes to exactly that person); null for the
+    // hand-off emails, whose recipient is the employee or their manager.
+    private sealed record Key(PerformanceEmailKind Kind, string EmployeeCode, string ActorCode, int Version, string? Recipient = null);
 
     private sealed class Pending
     {
@@ -74,6 +82,29 @@ public sealed class PerformanceEmailNotifier(
             lock (_gate)
             {
                 var key = new Key(kind, employeeCode, actorCode, Math.Max(version, 1));
+                if (!_pending.TryGetValue(key, out var pending))
+                    _pending[key] = pending = new Pending { FirstAt = DateTime.UtcNow };
+                pending.Items.AddRange(items);
+                if (!string.IsNullOrWhiteSpace(note)) pending.Note = note.Trim();
+            }
+        }
+        catch (Exception exception)
+        {
+            logger.LogError("Performance email for {Kind} could not be queued: {ErrorType}.", kind, exception.GetType().Name);
+        }
+    }
+
+    // An email to one given person (assessment reminders, HR notices). note: for the reminder
+    // kinds, the deadline text, e.g. "in 3 days (2 Jan 2027)". Same queue and template as above.
+    public void NotifyRecipient(PerformanceEmailKind kind, string recipientCode,
+        IEnumerable<PerformanceEmailItem> items, string? note = null)
+    {
+        try
+        {
+            if (!Enabled) return;
+            lock (_gate)
+            {
+                var key = new Key(kind, recipientCode, recipientCode, 1, recipientCode);
                 if (!_pending.TryGetValue(key, out var pending))
                     _pending[key] = pending = new Pending { FirstAt = DateTime.UtcNow };
                 pending.Items.AddRange(items);
@@ -134,6 +165,22 @@ public sealed class PerformanceEmailNotifier(
         using var scope = scopeFactory.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
 
+        if (key.Recipient != null)
+        {
+            var person = await db.Users.AsNoTracking()
+                .Where(u => u.EmployeeCode == key.Recipient)
+                .Select(u => new { u.FullName, u.Email, u.IsActive, u.IsDeleted })
+                .FirstOrDefaultAsync(cancellationToken);
+            if (person == null || !person.IsActive || person.IsDeleted || string.IsNullOrWhiteSpace(person.Email))
+            {
+                logger.LogInformation("Performance email {Kind} skipped: no active recipient.", key.Kind);
+                return;
+            }
+            var (s, b, h) = Compose(key.Kind, person.FullName, "", pending.Items, pending.Note);
+            await emailService.SendAsync(person.Email, s, b, "Performance " + key.Kind, cancellationToken, h);
+            return;
+        }
+
         var employee = await db.Users.AsNoTracking()
             .Where(u => u.EmployeeCode == key.EmployeeCode)
             .Select(u => new { u.FullName, u.Email, u.ManagerCode, u.IsActive, u.IsDeleted })
@@ -147,9 +194,9 @@ public sealed class PerformanceEmailNotifier(
             .Select(u => new { u.FullName, u.Email, u.IsActive, u.IsDeleted })
             .FirstOrDefaultAsync(cancellationToken);
 
-        var (recipientCode, recipientEmail, recipientActive, recipientName, actorName) = GoesToManager(key.Kind)
-            ? (other == null ? null : otherCode, other?.Email, other is { IsActive: true, IsDeleted: false }, other?.FullName, employee.FullName)
-            : (key.EmployeeCode, employee.Email, employee is { IsActive: true, IsDeleted: false }, employee.FullName, other?.FullName ?? "Your manager");
+        var (recipientEmail, recipientActive, recipientName, actorName) = GoesToManager(key.Kind)
+            ? (other?.Email, other is { IsActive: true, IsDeleted: false }, other?.FullName, employee.FullName)
+            : (employee.Email, employee is { IsActive: true, IsDeleted: false }, employee.FullName, other?.FullName ?? "Your manager");
 
         var (subject, body, html) = Compose(key.Kind, recipientName ?? "", actorName, pending.Items, pending.Note, key.Version);
 
@@ -157,44 +204,12 @@ public sealed class PerformanceEmailNotifier(
         {
             logger.LogInformation("Performance email {Kind} for employee {EmployeeCode} skipped: no active recipient.",
                 key.Kind, key.EmployeeCode);
-            await WriteLogAsync(db, key.Kind, recipientCode, recipientEmail, subject, EmailSendResult.Failure(
-                recipientCode == null ? "Not sent: there is no recipient (for example, the employee has no manager)."
-                    : "Not sent: the recipient has no email address or is not an active user."));
             return;
         }
 
-        var result = await emailService.SendAsync(recipientEmail, subject, body, "Performance " + key.Kind, cancellationToken, html);
-        await WriteLogAsync(db, key.Kind, recipientCode, recipientEmail, subject, result);
+        // EmailService logs failures itself (without addresses) and never throws
+        await emailService.SendAsync(recipientEmail, subject, body, "Performance " + key.Kind, cancellationToken, html);
     }
-
-    // One EmailLog row per attempt. Runs on the background worker, after the action was
-    // already saved, and swallows its own errors: logging can never affect the action.
-    private async Task WriteLogAsync(AppDbContext db, PerformanceEmailKind kind, string? recipientCode,
-        string? recipientEmail, string subject, EmailSendResult result)
-    {
-        try
-        {
-            db.ChangeTracker.Clear();
-            db.EmailLogs.Add(new EmailLog
-            {
-                RecipientEmployeeCode = recipientCode,
-                RecipientEmail = Truncate(recipientEmail ?? string.Empty, 200),
-                Subject = Truncate(subject, 300),
-                RelatedAction = kind.ToString(),
-                Status = result.Sent ? EmailLogStatus.Sent : EmailLogStatus.Failed,
-                ErrorMessage = result.Error == null ? null : Truncate(result.Error, 500),
-                SentAt = DateTime.UtcNow,
-            });
-            // not tied to the shutdown token: the attempt already happened, so record it
-            await db.SaveChangesAsync(CancellationToken.None);
-        }
-        catch (Exception exception)
-        {
-            logger.LogError("Email log for {Kind} could not be saved: {ErrorType}.", kind, exception.GetType().Name);
-        }
-    }
-
-    private static string Truncate(string value, int max) => value.Length <= max ? value : value[..max];
 
     private (string Subject, string Body, string Html) Compose(PerformanceEmailKind kind, string recipientName, string actor,
         List<PerformanceEmailItem> items, string? note, int version = 1)
@@ -224,6 +239,15 @@ public sealed class PerformanceEmailNotifier(
                 $"{actor} changed the ratings for {objectives}. The new ratings are final. Please sign off, or ask for another review if you have a question:", "Manager's comment", "/performance/evaluations"),
             PerformanceEmailKind.ManagerReplied => ("Your manager replied to your review request",
                 $"{actor} replied to your review request. The ratings for {objectives} are final and stay the same. Please sign off or ask for another review:", "Manager's reply", "/performance/evaluations"),
+            PerformanceEmailKind.RatedWithoutSelf => ("Your manager rated your objectives",
+                $"You did not rate {objectives} before the self-assessment deadline, so {actor} rated them. The ratings are final. Please sign off, or ask for another review if you have a question:", "Manager's comment", "/performance/evaluations"),
+            // note = the deadline text, e.g. "in 3 days (2 Jan 2027)"
+            PerformanceEmailKind.EvaluationSelfReminder => ($"Reminder: rate your objectives by {note}",
+                $"The self-assessment closes {note}. Please rate these objectives before then. After the deadline you can't rate them any more, and your manager will rate them without your self-rating:", null, "/performance/evaluations"),
+            PerformanceEmailKind.EvaluationManagerReminder => ($"Reminder: {(count == 1 ? "1 team member is" : $"{count} team members are")} waiting for your ratings, due {note}",
+                $"The manager evaluation window closes {note}. These team members are waiting for your ratings:", null, "/performance/team-evaluations"),
+            PerformanceEmailKind.EvaluationOverdueHr => ($"{(count == 1 ? "1 evaluation is" : $"{count} evaluations are")} overdue",
+                $"The manager evaluation window closed {note}, and these employees still have objectives their manager did not rate:", null, "/performance/employees"),
             _ => ("E-Services update", "There is an update on your performance record:", null, "/performance"),
         };
 
@@ -241,6 +265,7 @@ public sealed class PerformanceEmailNotifier(
                 PerformanceEmailKind.RatingsAccepted => $"Your manager accepted your ratings for version {version} of your objectives",
                 PerformanceEmailKind.RatingsReEvaluated => $"Your manager re-evaluated your ratings for version {version} of your objectives",
                 PerformanceEmailKind.ManagerReplied => $"Your manager replied to your review request on version {version} of your objectives",
+                PerformanceEmailKind.RatedWithoutSelf => $"Your manager rated version {version} of your objectives",
                 _ => subject,
             };
 

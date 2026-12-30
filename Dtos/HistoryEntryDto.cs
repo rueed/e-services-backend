@@ -12,4 +12,6 @@ public class HistoryEntryDto
     // the objective's performance year and version (null for entries without an objective)
     public string? YearName { get; set; }
     public int? Version { get; set; }
+    // the objective's current weight in percent (null: no weight, or no objective)
+    public int? Weight { get; set; }
 }

@@ -14,6 +14,7 @@ public class ObjectiveDto
     public int PerformanceYearId { get; set; }
     public string YearName { get; set; } = string.Empty;
     public int Version { get; set; }
+    public int? Weight { get; set; }
     public string Title { get; set; } = string.Empty;
     public string Description { get; set; } = string.Empty;
     public DateTime StartDate { get; set; }
@@ -32,6 +33,7 @@ public class ObjectiveDto
     public string? EmployeeReviewMessage { get; set; }
     public string? ManagerReply { get; set; }
     public EvaluationStatus EvaluationStatus { get; set; }
+    public bool SelfRatingMissed { get; set; }
 
     // Used inside EF queries, so it runs as one SQL statement with the Users join.
     public static readonly Expression<Func<Objective, ObjectiveDto>> Projection = o => new ObjectiveDto
@@ -42,6 +44,7 @@ public class ObjectiveDto
         PerformanceYearId = o.PerformanceYearId,
         YearName = o.PerformanceYear!.Name,
         Version = o.Version,
+        Weight = o.Weight,
         Title = o.Title,
         Description = o.Description,
         StartDate = o.StartDate,
@@ -60,5 +63,6 @@ public class ObjectiveDto
         EmployeeReviewMessage = o.EmployeeReviewMessage,
         ManagerReply = o.ManagerReply,
         EvaluationStatus = o.EvaluationStatus,
+        SelfRatingMissed = o.SelfRatingMissed,
     };
 }

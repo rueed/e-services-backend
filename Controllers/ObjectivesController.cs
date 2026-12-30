@@ -24,9 +24,23 @@ public class ObjectivesController : ControllerBase
         _emails = emails;
     }
 
+    // Weights: each objective counts 1-100%, and the objectives sent together for approval
+    // add up to 100% at most. Checked per objective when it is saved, and as a total when
+    // the set is submitted (drafts are saved one by one, so the total can only be checked then).
+    private static string? WeightError(int? weight) =>
+        weight is null or < 1 or > 100 ? "Give each objective a weight between 1% and 100%." : null;
+
+    private static string? TotalWeightError(IReadOnlyCollection<Objective> objectives)
+    {
+        if (objectives.Any(o => o.Weight == null))
+            return "Every objective needs a weight before you send it.";
+        var total = objectives.Sum(o => o.Weight!.Value);
+        return total > 100 ? $"Your objectives add up to {total}%. The total weight can't be more than 100%." : null;
+    }
+
     // each objective with its description and period, for the email's objectives list
     private static IEnumerable<PerformanceEmailItem> Titles(IEnumerable<Objective> objectives) =>
-        objectives.OrderBy(o => o.Id).Select(o => new PerformanceEmailItem(o.Title, null,
+        objectives.OrderBy(o => o.Id).Select(o => new PerformanceEmailItem(o.Title, o.Weight == null ? null : $"{o.Weight}%",
             string.IsNullOrWhiteSpace(o.Description) ? null : o.Description,
             string.Format(System.Globalization.CultureInfo.InvariantCulture, "{0:d MMM yyyy} – {1:d MMM yyyy}", o.StartDate, o.EndDate)));
 
@@ -35,7 +49,7 @@ public class ObjectivesController : ControllerBase
         objectives.Select(o => o.Version).DefaultIfEmpty(1).Max();
 
     // GET api/objectives/cycle -> the current performance year and where I stand in it
-    // { year: { id, name, startDate, endDate } | null, version, canRevise }
+    // { year: { id, name, startDate, endDate } | null, version, canRevise, assessmentStarted }
     [HttpGet("cycle")]
     public async Task<IActionResult> GetCycle()
     {
@@ -51,6 +65,8 @@ public class ObjectivesController : ControllerBase
             },
             version = state.Version,
             canRevise = state.CanRevise,
+            // the year's self-assessment window opened: approved objectives can't be revised any more
+            assessmentStarted = state.AssessmentStarted,
         });
     }
 
@@ -67,6 +83,7 @@ public class ObjectivesController : ControllerBase
             return BadRequest(new { title = "No performance year is open today. HR has to set one up first." });
         if (state.WriteVersion == null)
             return BadRequest(new { title = "You already submitted your objectives, so you cannot add new ones" });
+        if (WeightError(dto.Weight) is { } weightError) return BadRequest(new { title = weightError });
 
         var objective = new Objective
         {
@@ -76,6 +93,7 @@ public class ObjectivesController : ControllerBase
             Description = dto.Description,
             StartDate = dto.StartDate,
             EndDate = dto.EndDate,
+            Weight = dto.Weight,
             EmployeeCode = employeeCode,
             CreatedAt = DateTime.UtcNow,
             UpdatedAt = DateTime.UtcNow
@@ -113,11 +131,13 @@ public class ObjectivesController : ControllerBase
         if (objective.Status != ObjectiveStatus.Draft &&
             objective.Status != ObjectiveStatus.Rejected)
             return BadRequest(new { title = "Only Draft or Rejected objectives can be edited" });
+        if (WeightError(dto.Weight) is { } weightError) return BadRequest(new { title = weightError });
 
         objective.Title = dto.Title;
         objective.Description = dto.Description;
         objective.StartDate = dto.StartDate;
         objective.EndDate = dto.EndDate;
+        objective.Weight = dto.Weight;
         objective.UpdatedAt = DateTime.UtcNow;
 
         await _context.SaveChangesAsync();
@@ -162,6 +182,7 @@ public class ObjectivesController : ControllerBase
 
         if (chosen.Count != ids.Count)
             return BadRequest(new { title = "Some of the objectives were not found" });
+        if (TotalWeightError(chosen) is { } totalError) return BadRequest(new { title = totalError });
 
         foreach (var objective in chosen)
         {
@@ -203,6 +224,7 @@ public class ObjectivesController : ControllerBase
 
         if (rejected.Count == 0)
             return BadRequest(new { title = "You have no rejected objectives to resubmit" });
+        if (TotalWeightError(rejected) is { } totalError) return BadRequest(new { title = totalError });
 
         foreach (var objective in rejected)
         {

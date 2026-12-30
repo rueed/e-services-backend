@@ -18,7 +18,6 @@ public class AppDbContext : DbContext
     public DbSet<BrowserGroupSession> BrowserGroupSessions => Set<BrowserGroupSession>();
 
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
-    public DbSet<EmailLog> EmailLogs => Set<EmailLog>();
 
     private void CheckAppendOnlyLogs()
     {
@@ -26,8 +25,6 @@ public class AppDbContext : DbContext
             throw new InvalidOperationException("Audit logs are append-only.");
         if (ChangeTracker.Entries<ActivityLog>().Any(e => e.State is EntityState.Modified or EntityState.Deleted))
             throw new InvalidOperationException("Activity logs are append-only.");
-        if (ChangeTracker.Entries<EmailLog>().Any(e => e.State is EntityState.Modified or EntityState.Deleted))
-            throw new InvalidOperationException("Email logs are append-only.");
     }
 
     public override int SaveChanges(bool acceptAllChangesOnSuccess)
@@ -46,6 +43,7 @@ public class AppDbContext : DbContext
     public DbSet<Objective> Objectives { get; set; }
     public DbSet<HistoryEntry> HistoryEntries { get; set; }
     public DbSet<PerformanceYear> PerformanceYears => Set<PerformanceYear>();
+    public DbSet<EvaluationNotice> EvaluationNotices => Set<EvaluationNotice>();
 
     // Jana: Users, Departments, Roles, Permissions
     public DbSet<User> Users => Set<User>();
@@ -80,22 +78,6 @@ public class AppDbContext : DbContext
             log.HasIndex(x => new { x.EntityType, x.OccurredAt, x.Id });
             log.HasIndex(x => new { x.PerformedByUserId, x.OccurredAt, x.Id });
             log.HasIndex(x => new { x.EntityType, x.EntityId, x.OccurredAt, x.Id });
-        });
-
-        modelBuilder.Entity<EmailLog>(log =>
-        {
-            log.Property(x => x.RecipientEmployeeCode).HasMaxLength(50);
-            log.Property(x => x.RecipientEmail).IsRequired().HasMaxLength(200);
-            log.Property(x => x.Subject).IsRequired().HasMaxLength(300);
-            log.Property(x => x.RelatedAction).IsRequired().HasMaxLength(50);
-            log.Property(x => x.Status).HasConversion<string>().HasMaxLength(10);
-            log.Property(x => x.ErrorMessage).HasMaxLength(500);
-            log.Property(x => x.SentAt).HasConversion(v => v, v => DateTime.SpecifyKind(v, DateTimeKind.Utc));
-            log.ToTable(table => table.HasCheckConstraint("CK_EmailLogs_Status", "[Status] IN ('Sent', 'Failed')"));
-            log.HasIndex(x => new { x.SentAt, x.Id });
-            log.HasOne(x => x.Recipient).WithMany()
-               .HasForeignKey(x => x.RecipientEmployeeCode).HasPrincipalKey(u => u.EmployeeCode)
-               .OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<RevokedSession>(session =>
@@ -270,6 +252,7 @@ modelBuilder.Entity<OvertimeRequest>()
                   .HasForeignKey(o => o.PerformanceYearId)
                   .OnDelete(DeleteBehavior.Restrict);
             entity.Property(o => o.Version).HasDefaultValue(1);
+            entity.ToTable(table => table.HasCheckConstraint("CK_Objectives_Weight", "[Weight] IS NULL OR [Weight] BETWEEN 1 AND 100"));
             entity.HasIndex(o => new { o.EmployeeCode, o.PerformanceYearId, o.Version });
         });
 
@@ -279,6 +262,21 @@ modelBuilder.Entity<OvertimeRequest>()
             entity.HasIndex(y => y.Name).IsUnique();
             entity.Property(y => y.StartDate).HasColumnType("date");
             entity.Property(y => y.EndDate).HasColumnType("date");
+            entity.Property(y => y.SelfAssessmentStart).HasColumnType("date");
+            entity.Property(y => y.SelfAssessmentEnd).HasColumnType("date");
+            entity.Property(y => y.ManagerAssessmentStart).HasColumnType("date");
+            entity.Property(y => y.ManagerAssessmentEnd).HasColumnType("date");
+        });
+
+        // evaluation deadline emails: each reminder once per (year, employee, kind)
+        modelBuilder.Entity<EvaluationNotice>(entity =>
+        {
+            entity.Property(n => n.EmployeeCode).IsRequired().HasMaxLength(50);
+            entity.Property(n => n.Kind).HasConversion<string>().HasMaxLength(20);
+            entity.HasIndex(n => new { n.PerformanceYearId, n.EmployeeCode, n.Kind }).IsUnique();
+            entity.HasOne<PerformanceYear>().WithMany()
+                  .HasForeignKey(n => n.PerformanceYearId)
+                  .OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<HistoryEntry>(entity =>

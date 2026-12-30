@@ -84,6 +84,7 @@ public class HistoryController : ControllerBase
                 ActorName = h.Actor!.FullName,
                 YearName = h.Objective == null ? null : h.Objective.PerformanceYear!.Name,
                 Version = h.Objective == null ? (int?)null : h.Objective.Version,
+                Weight = h.Objective == null ? null : h.Objective.Weight,
             })
             .ToListAsync();
 
@@ -99,6 +100,7 @@ public class HistoryController : ControllerBase
             Note = e.Note,
             YearName = e.YearName,
             Version = e.Version,
+            Weight = e.Weight,
         }).ToList();
     }
 }

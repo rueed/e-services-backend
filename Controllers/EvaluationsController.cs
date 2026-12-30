@@ -25,6 +25,53 @@ public class EvaluationsController : ControllerBase
 
     // The rating actions arrive as one request per objective (the frontend sends the whole
     // batch in parallel); the notifier merges them into one email per batch.
+    //
+    // Every action works on the employee's latest objective version in the current year
+    // (InCurrentSets). When HR set the year's windows (EvaluationWindows), self-rating is only
+    // possible inside the self window, and after it the manager can rate unrated objectives alone.
+
+    // GET api/evaluations/windows -> the current year and its windows (null when not set),
+    // for the banners on My Evaluations and Team Evaluations.
+    [HttpGet("windows")]
+    public async Task<IActionResult> GetWindows()
+    {
+        var year = await ObjectiveCycle.CurrentYearAsync(_context);
+        return Ok(new
+        {
+            year = year == null ? null : new { year.Id, year.Name, year.StartDate, year.EndDate },
+            windows = EvaluationWindows.Describe(year, ObjectiveCycle.Today),
+        });
+    }
+
+    // GET api/evaluations/summary (HR) -> company-wide deadline numbers for the current year,
+    // one count per employee. Counts the same people as the deadline emails, so managerOverdue
+    // is the list HR was notified about.
+    [HttpGet("summary")]
+    [Authorize(Roles = AccountRoles.Admin)]
+    public async Task<IActionResult> GetSummary()
+    {
+        var year = await ObjectiveCycle.CurrentYearAsync(_context);
+        var today = ObjectiveCycle.Today;
+        var windows = EvaluationWindows.Describe(year, today);
+        var yearInfo = year == null ? null : new { year.Id, year.Name, year.StartDate, year.EndDate };
+        if (windows == null) return Ok(new { year = yearInfo, windows });
+
+        var people = await EvaluationWindows.EvaluatedAsync(_context, year!);
+        var selfClosed = EvaluationWindows.SelfClosed(year, today);
+        var managerClosed = EvaluationWindows.ManagerClosed(year, today);
+        return Ok(new
+        {
+            year = yearInfo,
+            windows,
+            total = people.Count,
+            selfSubmitted = people.Count(p => p.SelfDone),
+            selfMissed = selfClosed ? people.Count(p => !p.SelfDone) : 0,
+            selfPending = selfClosed ? 0 : people.Count(p => !p.SelfDone),
+            waitingOnManager = people.Count(p => p.WaitingOnManager(selfClosed)),
+            managerOverdue = managerClosed ? people.Count(p => !p.ManagerDone) : 0,
+            completed = people.Count(p => p.ManagerDone),
+        });
+    }
 
     // The signed-in user's EmployeeCode (the token carries their numeric id).
     private Task<string?> GetMyEmployeeCodeAsync()
@@ -90,12 +137,21 @@ public class EvaluationsController : ControllerBase
 
         // only the current set can be rated (an older version stays as it was)
         var objective = await _context.Objectives
+            .Include(o => o.PerformanceYear)
             .Where(o => o.Id == id && o.EmployeeCode == employeeCode)
             .InCurrentSets(_context)
             .FirstOrDefaultAsync();
 
         if (objective == null)
             return NotFound(new { title = "Objective not found" });
+
+        // HR's self-assessment window (when set): rating only inside it
+        var year = objective.PerformanceYear;
+        var today = ObjectiveCycle.Today;
+        if (EvaluationWindows.SelfNotOpenYet(year, today))
+            return BadRequest(new { title = $"The self-assessment opens on {EvaluationWindows.Day(year!.SelfAssessmentStart!.Value)}. You can rate your objectives from then until {EvaluationWindows.Day(year.SelfAssessmentEnd!.Value)}" });
+        if (EvaluationWindows.SelfClosed(year, today) && objective.SelfRating == null)
+            return BadRequest(new { title = $"The self-assessment deadline ({EvaluationWindows.Day(year!.SelfAssessmentEnd!.Value)}) has passed, so you can't rate this objective any more. Your manager will rate it" });
 
         if (objective.Status != ObjectiveStatus.Approved)
             return BadRequest(new { title = "Only approved objectives can be evaluated" });
@@ -131,6 +187,11 @@ public class EvaluationsController : ControllerBase
         var employeeCode = await GetMyEmployeeCodeAsync();
         if (employeeCode == null) return Unauthorized();
 
+        // outside HR's self-assessment window there is nothing the employee can rate
+        var year = await ObjectiveCycle.CurrentYearAsync(_context);
+        if (EvaluationWindows.HasWindows(year) && !EvaluationWindows.SelfOpen(year, ObjectiveCycle.Today))
+            return Ok(new { count = 0, items = Array.Empty<object>() });
+
         var list = await _context.Objectives
             .Where(o => o.EmployeeCode == employeeCode
                      && o.Status == ObjectiveStatus.Approved
@@ -149,7 +210,12 @@ public class EvaluationsController : ControllerBase
         var managerCode = await GetMyEmployeeCodeAsync();
         if (managerCode == null) return Unauthorized();
 
-        var objective = await _context.Objectives.FirstOrDefaultAsync(o => o.Id == id);
+        // only the latest version in the current year (an older version stays as it was)
+        var objective = await _context.Objectives
+            .Include(o => o.PerformanceYear)
+            .Where(o => o.Id == id)
+            .InCurrentSets(_context)
+            .FirstOrDefaultAsync();
         if (objective == null)
             return NotFound(new { title = "Objective not found" });
 
@@ -158,6 +224,12 @@ public class EvaluationsController : ControllerBase
 
         if (!isMyTeamMember)
             return NotFound(new { title = "Objective not found" });
+
+        // the employee missed the self-assessment deadline: the manager rates alone
+        if (objective.SelfRating == null && objective.EvaluationStatus == EvaluationStatus.NotRated &&
+            objective.Status == ObjectiveStatus.Approved &&
+            EvaluationWindows.SelfClosed(objective.PerformanceYear, ObjectiveCycle.Today))
+            return await RateAloneAsync(objective, managerCode, dto);
 
         if (objective.SelfRating == null)
             return BadRequest(new { title = "The employee has not rated this objective yet" });
@@ -221,6 +293,39 @@ public class EvaluationsController : ControllerBase
 
         return Ok(await ToDtoAsync(objective.Id));
     }
+    // PUT .../review on an objective the employee did not rate before the self deadline: the
+    // manager gives the rating (comment optional). Then the usual loop: the employee signs off
+    // or asks for review.
+    private async Task<IActionResult> RateAloneAsync(Objective objective, string managerCode, ManagerRatingReviewDto dto)
+    {
+        if (dto.Rating is not (>= 1 and <= 5))
+            return BadRequest(new { title = "Please choose a rating between 1 and 5" });
+
+        var comment = string.IsNullOrWhiteSpace(dto.Comment) ? null : dto.Comment.Trim();
+        objective.ManagerRating = dto.Rating.Value;
+        objective.ManagerAccepted = false;
+        objective.ManagerComment = comment;
+        objective.ManagerReply = null;
+        objective.SelfRatingMissed = true;
+        objective.EvaluationStatus = EvaluationStatus.AwaitingEmployeeResponse;
+        objective.UpdatedAt = DateTime.UtcNow; // newest activity first in My Team / Team Evaluations
+        _context.HistoryEntries.Add(new HistoryEntry
+        {
+            EmployeeCode = objective.EmployeeCode,
+            ObjectiveId = objective.Id,
+            ObjectiveTitle = objective.Title,
+            Action = HistoryAction.ManagerRatedAlone,
+            ActorEmployeeCode = managerCode,
+            Note = comment == null ? $"Rated {dto.Rating}/5. {EvaluationWindows.SelfMissedMessage}" : $"Rated {dto.Rating}/5: {comment}",
+            CreatedAt = DateTime.UtcNow,
+        });
+        await _context.SaveChangesAsync();
+        _emails.Notify(PerformanceEmailKind.RatedWithoutSelf, objective.EmployeeCode, managerCode,
+            [new PerformanceEmailItem(objective.Title, $"{objective.ManagerRating}/5")], comment, version: objective.Version);
+
+        return Ok(await ToDtoAsync(objective.Id));
+    }
+
     // The manager answers a review request once the rating is final: a message only.
     // ManagerRating and ManagerAccepted stay as they are; the employee can sign off again.
     [HttpPut("objectives/{id:int}/reply")]
@@ -233,7 +338,10 @@ public class EvaluationsController : ControllerBase
         if (string.IsNullOrWhiteSpace(dto.Message))
             return BadRequest(new { title = "Please write a reply to the employee" });
 
-        var objective = await _context.Objectives.FirstOrDefaultAsync(o => o.Id == id);
+        var objective = await _context.Objectives
+            .Where(o => o.Id == id)
+            .InCurrentSets(_context)
+            .FirstOrDefaultAsync();
         if (objective == null)
             return NotFound(new { title = "Objective not found" });
 
@@ -276,7 +384,9 @@ public class EvaluationsController : ControllerBase
         if (employeeCode == null) return Unauthorized();
 
         var objective = await _context.Objectives
-            .FirstOrDefaultAsync(o => o.Id == id && o.EmployeeCode == employeeCode);
+            .Where(o => o.Id == id && o.EmployeeCode == employeeCode)
+            .InCurrentSets(_context)
+            .FirstOrDefaultAsync();
 
         if (objective == null)
             return NotFound(new { title = "Objective not found" });
@@ -311,7 +421,9 @@ public class EvaluationsController : ControllerBase
             return BadRequest(new { title = "Please write a message explaining what you'd like reviewed" });
 
         var objective = await _context.Objectives
-            .FirstOrDefaultAsync(o => o.Id == id && o.EmployeeCode == employeeCode);
+            .Where(o => o.Id == id && o.EmployeeCode == employeeCode)
+            .InCurrentSets(_context)
+            .FirstOrDefaultAsync();
 
         if (objective == null)
             return NotFound(new { title = "Objective not found" });

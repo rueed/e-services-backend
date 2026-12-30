@@ -173,6 +173,7 @@ Seeded in Development when the `Users` table is empty. Password for all: `Demo@1
 | EmployeeCode | string(50) | the owner, FK to Users.EmployeeCode (Restrict) |
 | Title, Description | string | |
 | StartDate, EndDate | datetime | |
+| Weight | int? | percent, 1 to 100, required when an objective is created or edited (null on older objectives). The objectives submitted or resubmitted together can add up to 100% at most |
 | Progress | int | not used by any endpoint |
 | Status | enum ObjectiveStatus | section 7 |
 | RejectionReason | string? | cleared on resubmit and approve |
@@ -184,10 +185,16 @@ Seeded in Development when the `Users` table is empty. Password for all: `Demo@1
 | EmployeeReviewMessage | string? | message sent with a review request |
 | ManagerReply | string? | the manager's latest reply to a review request, once the rating is final |
 | EvaluationStatus | enum EvaluationStatus | section 7 |
+| SelfRatingMissed | bool | the employee missed the self-assessment deadline and the manager rated alone (section 7, Evaluation deadlines) |
 | CreatedAt, UpdatedAt | datetime (UTC) | |
 
 ### PerformanceYear
-`Id`, `Name` (unique, e.g. "2027"), `StartDate`, `EndDate` (date only, inclusive), `CreatedAt`. Set up by HR in Performance › Settings › Year Setup. Years never overlap; the year that contains today is the current one. Objectives have `PerformanceYearId` (FK, Restrict: a year with objectives cannot be deleted) and `Version` (1 or 2).
+`Id`, `Name` (unique, e.g. "2027"), `StartDate`, `EndDate` (date only, inclusive), `CreatedAt`. Set up by HR in Performance › Settings › Year Setup. Years never overlap; the year that contains today is the current one. Objectives have `PerformanceYearId` (FK, Restrict: a year with objectives cannot be deleted) and `Version` (1, 2, 3, … one per revision).
+
+Assessment windows (Performance › Settings › Assessment Setup): `SelfAssessmentStart`, `SelfAssessmentEnd`, `ManagerAssessmentStart`, `ManagerAssessmentEnd` (date only, inclusive, nullable). All four or none. Both windows lie inside the year; the manager window starts on or after the self window starts and ends on or after it ends. Changing the year's own dates is refused if a window would fall outside them.
+
+### EvaluationNotice
+`Id`, `PerformanceYearId` (FK, Cascade), `EmployeeCode`, `Kind` (`Self3`, `Self1`, `Manager3`, `Manager1`, `HrOverdue`, stored as text), `SentAt`. Unique `(PerformanceYearId, EmployeeCode, Kind)`: each deadline email is sent once. It is a send log only; there is no separate Assessment entity. The deadlines work on the Evaluation columns of Objectives, plus `Objective.SelfRatingMissed` (bool: the manager rated it alone after the self deadline).
 
 ### HistoryEntry
 `Id`, `EmployeeCode` (objective owner), `ObjectiveId`, `ObjectiveTitle` (snapshot), `Action`, `ActorEmployeeCode`, `Note`, `CreatedAt`.
@@ -195,9 +202,6 @@ Seeded in Development when the `Users` table is empty. Password for all: `Demo@1
 Objective and HistoryEntry link people by `Users.EmployeeCode` (like UsersRole and ServicesPermission): every one of these columns is a foreign key to it with `DeleteBehavior.Restrict`. API responses for objectives still include the numeric `userId` (and `reviewedByUserId`) next to the codes, read through the relationship, because the frontend matches them to employees by id.
 
 `HistoryAction`: `Created`, `Submitted`, `Approved`, `Rejected`, `SelfRated`, `ManagerApproved`, `ManagerReEvaluated`, `EmployeeSignedOff`, `EmployeeRequestedReview`.
-
-### EmailLog
-Append-only, one row per Performance email attempt. `Id`, `RecipientEmployeeCode` (FK to Users.EmployeeCode, null when there was no recipient), `RecipientEmail` (snapshot), `Subject`, `RelatedAction` (e.g. `ObjectivesSubmitted`), `Status` (`Sent` or `Failed`), `ErrorMessage` (why it failed, never addresses or raw server responses), `SentAt` (UTC).
 
 ### ActivityLog
 Append-only. `Id`, `UserId`, `EmployeeCode`, `EmployeeName`, `SessionId`, `ActivityType`, `ServiceName`, `OccurredAt`, `Result`, `Details`, `AttemptedIdentifierMasked`.
@@ -254,6 +258,20 @@ NotRated --self rating--> PendingManagerReview
 - Either decision waits for the employee. Only the employee's sign-off reaches `Resolved`.
 - A later review request is answered with `/reply`: a message only (`ManagerReply`, history `ManagerReplied`). The rating and `ManagerAccepted` do not change.
 
+### Evaluation deadlines (`EvaluationWindows`)
+HR's windows on the year add deadlines to the Evaluation flow above. The flow itself does not change. A year without windows works as before: no limits, no deadline emails.
+- Every evaluation action works on the latest objective version in the current year (`InCurrentSets`): self, review, reply, sign-off, request-review and every list. An older version returns 404.
+- Self-rating (`PUT /evaluations/objectives/{id}/self`) only inside the self window. Before it opens: 400 "The self-assessment opens on …". After it closes: 400 "The self-assessment deadline (…) has passed …".
+- After the self window closes, an approved objective still `NotRated` can be rated by the manager alone: `PUT …/review` with a rating (1–5, comment optional). It sets `SelfRatingMissed = true` and history `ManagerRatedAlone`, emails the employee (`RatedWithoutSelf`) and goes to `AwaitingEmployeeResponse`. From there: sign off, ask for review, reply, as usual. The pages show "Employee did not submit a self-assessment before the deadline."
+- The manager can review at any time, also before the manager window opens and after it closes (late). The manager window only sets the deadline for the reminders and the HR notice.
+- Once the self window opens, objectives of that year can't be revised any more (`/objectives/cycle`: `canRevise: false`, `assessmentStarted: true`).
+- `EvaluationDeadlineWorker` (at startup, then every `Evaluations:CheckIntervalMinutes`, default 60) queues on the Performance email queue. It covers employees whose latest version is all approved:
+  - the employee, 3 days and 1 day before the self window closes, listing the objectives they have not rated
+  - one email per manager, 3 days and 1 day before the manager window closes, listing every team member with objectives still to rate
+  - every Admin (HR), the day after the manager window closes, listing the employees whose manager did not rate everything. A notice only: no auto-fill or reassignment.
+  - A missed 3-day reminder is sent at the next check, unless the 1-day point has come.
+- The windows can't be removed once a manager rated an objective alone in that year (`missedCount` > 0).
+
 ## 8. Timesheet Rules
 
 - Work days are Sunday to Thursday, and `weekStart` is always a Sunday.
@@ -308,11 +326,14 @@ There is no delete endpoint.
 | Method | Route | Access | Purpose |
 |---|---|---|---|
 | GET | `/objectives/mine` | logged in | my current set (latest version in the current year) |
-| GET | `/objectives/cycle` | logged in | `{ year, version, canRevise }` |
-| GET | `/performance-years` | Admin | years with `isCurrent` and `objectiveCount` |
+| GET | `/objectives/cycle` | logged in | `{ year, version, canRevise, assessmentStarted }` |
+| GET | `/performance-years` | Admin | years with `isCurrent`, `objectiveCount`, the four window dates and `missedCount` (objectives rated alone after a missed self deadline) |
 | POST | `/performance-years` | Admin | `{ name, startDate, endDate }`; no overlaps, unique name |
 | PUT | `/performance-years/{id}` | Admin | same body |
 | DELETE | `/performance-years/{id}` | Admin | only a year without objectives |
+| PUT | `/performance-years/{id}/assessment-windows` | Admin | `{ selfAssessmentStart, selfAssessmentEnd, managerAssessmentStart, managerAssessmentEnd }`, all four or all null; can't be cleared once `missedCount` > 0 |
+| GET | `/evaluations/windows` | logged in | `{ year, windows }`; windows null when not set, else the 4 dates, `selfNotOpenYet`, `selfOpen`, `selfClosed`, `managerOpen`, `managerClosed`, `selfMissedMessage` |
+| GET | `/evaluations/summary` | Admin | current year, one count per employee: `{ year, windows, total, selfSubmitted, selfMissed, selfPending, waitingOnManager, managerOverdue, completed }` (counts only when windows are set). The same people as the deadline emails; `managerOverdue` is the HR-notice list |
 | POST | `/objectives` | logged in | create a draft: `{ title, description, startDate, endDate }` |
 | PUT | `/objectives/{id}` | owner | edit, same body |
 | POST | `/objectives/submit-drafts` | logged in + submission permission | `{ ids: [] }` |
@@ -328,7 +349,7 @@ There is no delete endpoint.
 | GET | `/evaluations/team-rating-gap` | Manager | `{ averageGap, objectiveCount }`: average of \|self rating - manager rating\| over my active team's objectives that have both (`averageGap` is null when `objectiveCount` is 0) |
 | GET | `/evaluations/objectives/pending-evaluation` | logged in | my approved objectives with no self rating: `{ count, items }` |
 | PUT | `/evaluations/objectives/{id}/self` | owner | `{ rating }` |
-| PUT | `/evaluations/objectives/{id}/review` | Manager | first decision only: no `rating` accepts the self rating; `{ rating, comment }` changes it. 400 once `ManagerRating` is set |
+| PUT | `/evaluations/objectives/{id}/review` | Manager | first decision only: no `rating` accepts the self rating; `{ rating, comment }` changes it. 400 once `ManagerRating` is set. After the self deadline, on an unrated objective: `{ rating, comment? }` rates it alone |
 | PUT | `/evaluations/objectives/{id}/reply` | Manager | `{ message }`, after a review request on a final rating; the rating stays |
 | PUT | `/evaluations/objectives/{id}/signoff` | owner | accept the manager's final rating |
 | PUT | `/evaluations/objectives/{id}/request-review` | owner | `{ message }` |
@@ -371,7 +392,6 @@ Selected employee counts include only active, non-deleted employees with an allo
 | PUT | `/admin/service-permissions/{employeeCode}` | Admin | idempotently save one selection: `{ service, isAllowed }`; response includes service ID, restriction, selected count, selection and effective access |
 | GET | `/admin/audit-logs` | Admin | Filter and page administrative changes |
 | GET | `/admin/audit-logs/{id}` | Admin | Read one historical change |
-| GET | `/email-logs` | Admin | Last 100 Performance email attempts, newest first (read-only) |
 | GET | `/admin/activity-logs` | Admin | paged log |
 | GET | `/admin/activity-logs/export` | Admin | CSV, same filters |
 
