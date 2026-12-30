@@ -737,9 +737,12 @@ namespace PerformanceApi.Migrations
                     b.Property<string>("Service")
                         .IsRequired()
                         .HasMaxLength(100)
-                        .HasColumnType("nvarchar(100)");
+                        .HasColumnType("nvarchar(100)")
+                        .UseCollation("Latin1_General_100_CI_AS");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("Service");
 
                     b.HasIndex("EmployeeCode", "Service")
                         .IsUnique();
@@ -1058,6 +1061,15 @@ namespace PerformanceApi.Migrations
                         .OnDelete(DeleteBehavior.NoAction);
                 });
 
+            modelBuilder.Entity("PerformanceApi.Models.AuditLog", b =>
+                {
+                    b.HasOne("PerformanceApi.Models.User", null)
+                        .WithMany()
+                        .HasForeignKey("PerformedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("PerformanceApi.Models.BrowserGroupSession", b =>
                 {
                     b.HasOne("PerformanceApi.Models.BrowserSessionGroup", null)
@@ -1202,6 +1214,12 @@ namespace PerformanceApi.Migrations
                         .WithMany()
                         .HasForeignKey("EmployeeCode")
                         .HasPrincipalKey("EmployeeCode")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PerformanceApi.Models.ConfiguredService", null)
+                        .WithMany()
+                        .HasForeignKey("Service")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
