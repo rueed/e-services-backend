@@ -77,6 +77,12 @@ public class AppDbContext : DbContext
             log.HasIndex(x => new { x.EntityType, x.OccurredAt, x.Id });
             log.HasIndex(x => new { x.PerformedByUserId, x.OccurredAt, x.Id });
             log.HasIndex(x => new { x.EntityType, x.EntityId, x.OccurredAt, x.Id });
+
+            // Relationship with Users
+            log.HasOne<User>()
+                .WithMany()
+                .HasForeignKey(x => x.PerformedByUserId)
+                .OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<RevokedSession>(session =>
@@ -326,16 +332,32 @@ modelBuilder.Entity<OvertimeRequest>()
             entity.ToTable("ServicesPermission");
 
             entity.HasKey(sp => sp.Id);
-            entity.Property(sp => sp.Service).IsRequired().HasMaxLength(100);
-            entity.Property(sp => sp.EmployeeCode).IsRequired().HasMaxLength(50);
 
-            entity.HasIndex(sp => new { sp.EmployeeCode, sp.Service }).IsUnique();
+            entity.Property(sp => sp.Service)
+                .IsRequired()
+                .HasMaxLength(100)
+                .UseCollation("Latin1_General_100_CI_AS");
 
+            entity.Property(sp => sp.EmployeeCode)
+                .IsRequired()
+                .HasMaxLength(50);
+
+            entity.HasIndex(sp => new { sp.EmployeeCode, sp.Service })
+                .IsUnique();
+
+            // Relationship with Users
             entity.HasOne(sp => sp.User)
-                  .WithMany()
-                  .HasForeignKey(sp => sp.EmployeeCode)
-                  .HasPrincipalKey(u => u.EmployeeCode)
-                  .OnDelete(DeleteBehavior.Restrict);
+                .WithMany()
+                .HasForeignKey(sp => sp.EmployeeCode)
+                .HasPrincipalKey(u => u.EmployeeCode)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            // Relationship with ServiceCatalog
+            entity.HasOne<ConfiguredService>()
+                .WithMany()
+                .HasForeignKey(sp => sp.Service)
+                .HasPrincipalKey(s => s.Name)
+                .OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<ConfiguredService>(entity =>
